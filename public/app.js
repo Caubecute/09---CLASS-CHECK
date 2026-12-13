@@ -118,6 +118,7 @@ const gradeKey = g => 'L' + fold(g).replace(/[^a-z0-9]/g, '');
 function buildLists() {
   const grades = [...new Set(students.map(s => s.grade))].sort((a, b) => gradeNum(a) - gradeNum(b) || a.localeCompare(b, 'vi'));
   [['clsSel', LS.get('dd_cls', 'ALL')], ['tCls', 'ALL'], ['jCls', '']].forEach(([id, def]) => {
+    if (id==='tCls' && month.loaded && tSub.cur==='month') return;
     const el = $(id), cur = el.value || def;
     el.innerHTML = (id === 'jCls' ? '<option value="">Tất cả các lớp</option>' : '<option value="ALL">Tất cả các lớp</option>') + grades.map(g => `<option>${esc(g)}</option>`).join('');
     el.value = grades.includes(cur) ? cur : (id === 'jCls' ? '' : 'ALL');
@@ -479,6 +480,7 @@ function toggleVoiceLang() { stopMic(); voiceLang = voiceLang === 'en-US' ? 'vi-
 
 // ---------------- chuyển tab ----------------
 function showTab(t) {
+  if (t==='ta' && curTab==='teacher') { monthRequest++; Family.clear(); month={m:'',records:[],evals:{},loaded:false}; }
   curTab = t; stopMic();
   $('ta').classList.toggle('hidden', t !== 'ta'); $('teacher').classList.toggle('hidden', t !== 'teacher');
   $('tabTA').classList.toggle('on', t === 'ta'); $('tabT').classList.toggle('on', t === 'teacher');
@@ -503,9 +505,14 @@ async function teacherLogin() {
     $('tabT').textContent = '🔓 Giáo viên'; showTab('teacher');
   } catch (e) { $('tLoginErr').textContent = e.message; }
 }
-function teacherLogout() { teacherPass = ''; sessionStorage.removeItem('dd_tpass'); $('tabT').textContent = '🔒 Giáo viên'; $('tLogin').classList.remove('hidden'); $('tArea').classList.add('hidden'); }
+function teacherLogout() {
+  monthRequest++; month={m:'',records:[],evals:{},loaded:false};
+  Object.values(evTimers).forEach(clearTimeout);
+  Family.clear(); $('jBody').innerHTML=''; $('tDayList').innerHTML='';
+  teacherPass = ''; sessionStorage.removeItem('dd_tpass'); $('tabT').textContent = '🔒 Giáo viên'; $('tLogin').classList.remove('hidden'); $('tArea').classList.add('hidden'); }
 const SUBS = { day: 'tDay', journal: 'tJournal', month: 'tMonth', students: 'tStudents', settings: 'tSettings' };
 function tSub(s) {
+  if (tSub.cur==='month' && s!=='month') { monthRequest++; Family.cancel(); $('sumList').innerHTML=''; $('printArea').innerHTML=''; }
   tSub.cur = s;
   Object.entries(SUBS).forEach(([k, id]) => $(id).classList.toggle('hidden', k !== s));
   [...$('tSubs').children].forEach(b => b.classList.toggle('on', b.dataset.s === s));
@@ -541,17 +548,204 @@ async function confirmIds(ids, label) {
 }
 async function confirmDay() { if (await confirmIds(Object.values(recs).filter(r => r.state === 'sent').map(r => r.id))) loadDay($('tDate').value, 'teacher'); }
 
-// ----- dữ liệu tháng (nhật ký + báo cáo) -----
-let month = { m: '', records: [], evals: {} };
-async function fetchMonth(m) {
-  setSync('Đang tải tháng ' + m.slice(5) + '/' + m.slice(0, 4) + '…', 'warn');
-  try {
-    const d = await api('/api/teacher/month?month=' + m);
-    month = { m, records: d.records, evals: Object.fromEntries(d.evals.map(e => [norm(e.student), e.text])) };
-    setSync('Đã đồng bộ');
-  } catch (e) { setSync(e.message, 'err'); }
-}
+// Liên kết chỉ đọc với Web Trả Bài. Không dùng bảng điểm rút gọn của trợ giảng.
+const courseKey = g => norm(g).replace(/^(?:lớp|lop|class|grade)\s*(?=\d)/,'').replace(/(\d)\s+(?=[a-z])/g,'$1');
+const studentKey = (n,g) => JSON.stringify([norm(n),courseKey(g)]);
+const countWords = rows => {
+  const totals = { correct:0, total:0, count:rows.length, days:new Set(rows.map(r => r.date)).size };
+  const errors = new Map(), lessons = new Map();
+  for (const r of rows) {
+    totals.total += r.total; totals.correct += r.score;
+    const k = norm(r.lesson);
+    if (!lessons.has(k)) lessons.set(k,{ name:r.lesson, n:0, score:0, total:0 });
+    const l = lessons.get(k);
+    l.n++; l.score += r.score; l.total += r.total;
+    for (const word of new Set(r.words.split(/[,;\n]/).map(norm).filter(Boolean))) {
+      errors.set(word,(errors.get(word)||0)+1);
+    }
+  }
+  totals.rate = totals.total ? sc(totals.correct*100/totals.total)+'%' : '–';
+  totals.review = [...errors].sort((a,b)=>b[1]-a[1] || a[0].localeCompare(b[0],'vi')).slice(0,10).map(x=>x[0]);
+  totals.lessons = [...lessons.values()];
+  return totals;
+};
+const Family = (() => {
+  const endpoint = 'https://script.google.com/macros/s/AKfycbwz5Dy_QesIAxt1SddihNqaj28Xzbn2GmeA2makQQ7HviHn2nlQgbtdifBtoP1_6hkEGQ/exec';
+  let pin = '', seq = 0, controller, legacy = false;
+  let state = {phase:'idle'};
+  const isOn = () => !!teacherPass && tSub.cur === 'month' && curTab === 'teacher';
+  const iso = value => {
+    const s = String(value || '').trim();
+    let a = s.match(/^(\d{4})-(\d{1,2})-(\d{1,2})(?:$|[ T])/);
+    let b = s.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})(?:$|[ ,])/);
+    const v = a ? a[1]+'-'+pad(a[2])+'-'+pad(a[3]) : b ? b[3]+'-'+pad(b[2])+'-'+pad(b[1]) : '';
+    return v && Number.isFinite(Date.parse(v)) && new Date(v).toISOString().slice(0,10)===v ? v : '';
+  };
+  function clean(data,m) {
+    if (!data || !Array.isArray(data.attempts) || !Array.isArray(data.roster)) throw Error('FORMAT');
+    const roster = new Map(), conflicts = new Set(), identities = new Map();
+    const names = new Map(), seen = new Set(), results = new Map();
+    let skipped = 0, count = 0;
+    function mark(name,grade) {
+      if (!names.has(norm(name))) names.set(norm(name),new Set());
+      names.get(norm(name)).add(courseKey(grade));
+    }
+    data.roster.forEach((a,i) => {
+      if (!a || !norm(a.name)) return;
+      const id = a.id ? String(a.id) : 'old:'+i;
+      const courses = a.grades && a.grades.length ? a.grades : [a.grade];
+      for (const grade of courses) {
+        if (!norm(grade)) continue;
+        mark(a.name,grade);
+        const key = studentKey(a.name,grade);
+        if (roster.has(key) && roster.get(key)!==id) conflicts.add(key);
+        roster.set(key,id);
+        if (!identities.has(id)) identities.set(id,new Set());
+        identities.get(id).add(key);
+      }
+    });
+    for (const r of data.attempts) {
+      if (!r || /sao\s*lớp\s*3d|(?:làm|luyện)\s*đề|đề thi|exam/i.test(r.part || '')) continue;
+      const date = iso(r.date) || iso(r.at);
+      if (date && date.slice(0,7)!==m) continue;
+      const name = String(r.name||'').trim(), grade = String(r.grade||'').trim();
+      const score=Number(r.score), total=Number(r.total);
+      if (!date || !name || !grade || r.score==null || !String(r.score).trim() ||
+          !Number.isInteger(score) || !Number.isInteger(total) || total<1 || score<0 || score>total) {
+        skipped++; continue;
+      }
+      // getResults.id là mã lượt nộp. teacherStudyData.id là mã học sinh, không phải mã lượt.
+      if (data.legacy && r.id) {
+        if (seen.has(String(r.id))) continue;
+        seen.add(String(r.id));
+      }
+      const key = studentKey(name,grade);
+      mark(name,grade);
+      if (!courseKey(grade)) { skipped++; continue; }
+      if (!data.legacy && r.id) {
+        const id = String(r.id);
+        if ((roster.has(key) && roster.get(key)!==id) ||
+            (identities.has(id) && !identities.get(id).has(key))) conflicts.add(key);
+        roster.set(key,id);
+      }
+      if (!results.has(key)) results.set(key,{name,grade,items:[]});
+      results.get(key).items.push({date,score,total,lesson:String(r.lesson||'Bài chưa đặt tên').trim(),
+        part:String(r.part||''),words:String(r.words || r.wrongWords || '').slice(0,1500)});
+    }
+    for (const [key,entry] of results) {
+      if (conflicts.has(key)) { skipped += entry.items.length; results.delete(key); continue; }
+      entry.items.sort((a,b)=>a.date.localeCompare(b.date));
+      entry.stats = countWords(entry.items); count += entry.items.length;
+    }
+    return {phase:'ready',m,results,conflicts,names,count,skipped,legacy:!!data.legacy};
+  }
+  async function rpc(fn,args,signal) {
+    const res = await fetch(endpoint,{ method:'POST', headers:{'Content-Type':'text/plain;charset=utf-8'},
+      body:JSON.stringify({action:'rpc',fn,args}), credentials:'omit',referrerPolicy:'no-referrer',
+      redirect:'follow',signal });
+    if (!res.ok) throw Error('NETWORK');
+    const j = await res.json();
+    if (!j || j.rpc!==true) throw Error('FORMAT');
+    if (!j.ok) {
+      if (fn==='teacherStudyData' && /Hàm không được phép.*teacherStudyData/i.test(j.error||'')) throw Error('LEGACY');
+      if (/sai.*pin|invalid pin/i.test(j.error||'')) throw Error('PIN');
+      throw Error('RPC');
+    }
+    return j.value;
+  }
+  async function read(m,secret,signal) {
+    const from=m+'-01', to=m+'-'+new Date(Date.UTC(+m.slice(0,4),+m.slice(5),0)).getUTCDate();
+    if (!legacy) {
+      try { return clean(await rpc('teacherStudyData',[secret,from,to],signal),m); }
+      catch (e) { if (e.message!=='LEGACY') throw e; }
+    }
+    // Máy chủ cũ không có dữ liệu theo tháng. Lọc ngay trên thiết bị, không gọi getAccounts.
+    const attempts = await rpc('getResults',[secret],signal);
+    const raw = await rpc('getData',[],signal);
+    const info = typeof raw === 'string' ? JSON.parse(raw) : raw;
+    if (!info || (info.accountsOn && !Array.isArray(info.roster))) throw Error('FORMAT');
+    return clean({attempts,roster:info.roster||[],legacy:true},m);
+  }
+  function status() {
+    const phase = state.phase, ready = phase==='ready', busy = phase==='loading';
+    const el = $('tbStatus');
+    el.className = phase;
+    el.textContent = ready ? `Tháng ${monthLabel()} · ${state.count} lượt nộp của ${state.results.size} học sinh${state.skipped?' · Đã bỏ qua '+state.skipped+' lượt thiếu dữ liệu hoặc trùng tên.':''}` :
+      busy ? 'Đang lấy kết quả từ Trả Bài…' :
+      phase==='error' ? state.error : 'Nhập PIN giáo viên Trả Bài để ghép kết quả theo tháng. PIN chỉ dùng trong phiên này.';
+    $('tbPin').classList.toggle('hidden',!!pin || busy);
+    $('tbConnect').disabled = busy || !month.loaded;
+    $('tbConnect').textContent = ready ? 'Cập nhật' : busy ? 'Đang tải…' : 'Kết nối';
+    $('tbOff').classList.toggle('hidden', !pin && !busy && phase!=='error');
+    $('tbLink').classList.toggle('linked',ready);
+  }
+  function cancel() {
+    seq++;
+    if (controller) controller.abort();
+    controller=null;
+    state = {phase:'idle'};
+  }
+  function clear() {
+    cancel(); pin=''; legacy=false; $('tbPin').value='';
+    $('printArea').innerHTML=''; $('sumList').innerHTML='';
+    status();
+  }
+  async function connect() {
+    if (!isOn() || !month.loaded || !month.m) return;
+    const secret = pin || $('tbPin').value.trim();
+    if (!secret) { $('tbPin').focus(); return toast('Nhập PIN của giáo viên bên Trả Bài.'); }
+    if (rec) stopMic();
+    const target = month;
+    $('tbPin').value=''; cancel(); $('printArea').innerHTML='';
+    const ticket = seq, ctl = controller = new AbortController();
+    state={phase:'loading'}; status(); renderMonth();
+    const timer=setTimeout(()=>ctl.abort(),60000);
+    try {
+      const data = await read(target.m,secret,ctl.signal);
+      if (seq!==ticket || month!==target || !isOn()) return;
+      state=data; pin=secret; legacy=data.legacy;
+    } catch (e) {
+      if (seq!==ticket || month!==target || !isOn()) return;
+      pin='';
+      state={phase:'error',error:e.message==='PIN' ? 'PIN Trả Bài chưa đúng. Vui lòng nhập lại.' :
+        'Chưa lấy được kết quả Trả Bài. Kiểm tra mạng và kết nối lại. Báo cáo hiện chỉ có điểm danh.'};
+    } finally {
+      clearTimeout(timer);
+      if (seq===ticket && month===target && isOn()) { controller=null; status(); renderMonth(); }
+    }
+  }
+  $('tbConnect').onclick=connect;
+  $('tbPin').onkeydown=e=>{ if(e.key==='Enter'){e.preventDefault();connect();} };
+  $('tbOff').onclick=()=>{ clear(); renderMonth(); };
+  return { cancel, clear, status, connect, ready:()=>state.phase==='ready' && state.m===month.m,
+    data:()=>state, linked:()=>!!pin, busy:()=>state.phase==='loading' };
+})();
 
+
+let monthRequest=0;
+let month={m:'',records:[],evals:{},loaded:false};
+async function fetchMonth(m) {
+  const request=++monthRequest;
+  Family.cancel();
+  month={m,records:[],evals:{},loaded:false};
+  $('jBody').innerHTML=$('sumList').innerHTML=$('printArea').innerHTML='';
+  $('progTxt').textContent=''; $('progBar').style.width='0';
+  $('jConfirm').disabled=$('monthlyActions').disabled=true;
+  if(!/^\d{4}-\d{2}$/.test(m)) {setSync('Chọn tháng báo cáo','warn');return false;}
+  setSync('Đang tải tháng '+m.slice(5)+'/'+m.slice(0,4)+'…','warn');
+  try {
+    const d=await api('/api/teacher/month?month='+m);
+    if(request!==monthRequest || !teacherPass) return false;
+    month={m,records:d.records,evals:Object.fromEntries(d.evals.map(e=>[norm(e.student),e.text])),loaded:true};
+    setSync('Đã đồng bộ');return true;
+  } catch(e) {
+    if(request===monthRequest) {
+      setSync(e.message,'err');
+      $('sumList').innerHTML='<div class="card empty">Chưa tải được điểm danh. Kiểm tra mạng và bấm Đồng bộ.</div>';
+    }
+    return false;
+  }
+}
 // ----- nhật ký -----
 let jLimit = 60;
 async function loadJournal() { jLimit = 60; await fetchMonth($('jMonth').value); renderJournal(); }
@@ -579,80 +773,186 @@ async function journalConfirm() { if (await confirmIds(journalRows().filter(r =>
 $('jBody').addEventListener('click', ev => { const tr = ev.target.closest('tr[data-date]'); if (!tr) return; $('tDate').value = tr.dataset.date; openIds.clear(); openIds.add(tr.dataset.id); loadedDate = tr.dataset.date + 'teacher'; tSub('day'); scrollToCard(tr.dataset.id); });
 
 // ----- báo cáo phụ huynh theo tháng -----
-async function loadMonth() { await fetchMonth($('tMonthSel').value); renderMonth(); }
+const monthLabel = () => { const m = month.m || $('tMonthSel').value; return m.slice(5) + '/' + m.slice(0, 4); };
+async function loadMonth() {
+  const m = $('tMonthSel').value;
+  const promise = fetchMonth(m);
+  Family.status();
+  if (!await promise || curTab!=='teacher' || tSub.cur!=='month') return;
+  if (Family.linked()) return Family.connect();
+  Family.status(); renderMonth();
+}
 const avgOf = (rows, f) => { const v = rows.filter(r => !isAbsent(r) && r[f] != null); return v.length ? v.reduce((s, r) => s + r[f], 0) / v.length : null; };
-function groupMonth() {
-  const cls = $('tCls').value, by = {};
-  month.records.filter(r => r.state !== 'draft').forEach(r => {
-    if (cls !== 'ALL' && r.grade !== cls) return;
-    const k = norm(r.student); (by[k] = by[k] || { k, name: r.student, grade: r.grade, rows: [] }).rows.push(r);
-  });
-  return Object.values(by).map(g => {
-    g.rows.sort((a, b) => a.date.localeCompare(b.date));
-    const half = Math.ceil(g.rows.length / 2), a1 = avgOf(g.rows.slice(0, half), 'hw'), a2 = avgOf(g.rows.slice(half), 'hw');
-    return Object.assign(g, {
-      present: g.rows.filter(r => !isAbsent(r)).length, late: g.rows.filter(r => r.status === 'late').length, absent: g.rows.filter(isAbsent).length,
-      attN: avgOf(g.rows, 'att'), hwN: avgOf(g.rows, 'hw'), trend: g.rows.length >= 4 && a1 != null && a2 != null ? a2 - a1 : 0,
-      waiting: g.rows.filter(r => r.state === 'sent').length
+function combinedGroups() {
+  const data = Family.data(), ready = Family.ready();
+  if (month.source === data && month.groups) return month.groups;
+  const by = new Map(), names = new Map();
+  function add(name,grade) {
+    const key = studentKey(name,grade);
+    if (!by.has(key)) {
+      const k = '@dd2'+key;
+      by.set(key,{ k, name, grade, rows:[], linked:ready, blocked:ready && data.conflicts.has(key), tb:null });
+      names.set(norm(name),(names.get(norm(name))||0)+1);
+    }
+    return by.get(key);
+  }
+  month.records.filter(r => r.state==='sent'||r.state==='final').forEach(r => add(r.student,r.grade).rows.push(r));
+  if (ready) for (const x of data.results.values()) add(x.name,x.grade).tb=x;
+  month.groups = [...by.values()].map(g => {
+    g.rows.sort((a,b)=>a.date.localeCompare(b.date));
+    const half = Math.ceil(g.rows.length / 2), a1 = avgOf(g.rows.slice(0,half),'hw'), a2 = avgOf(g.rows.slice(half),'hw');
+    // Chỉ hiển thị nhận xét cũ (khóa tên) nếu không thể trùng với lớp khác.
+    const n=norm(g.name);
+    g.legacyEval = g.rows.length && !g.blocked && names.get(n)===1 && (!ready || !data.names.has(n) ||
+      (data.names.get(n).size===1 && data.names.get(n).has(courseKey(g.grade)))) &&
+      typeof month.evals[n]==='string' ? month.evals[n] : '';
+    return Object.assign(g,{
+      present:g.rows.filter(r=>!isAbsent(r)).length, late:g.rows.filter(r=>r.status==='late').length,
+      absent:g.rows.filter(isAbsent).length, excused:g.rows.filter(r=>r.status==='excused').length,
+      attN:avgOf(g.rows,'att'), hwN:avgOf(g.rows,'hw'),
+      trend:g.rows.length>=4 && a1!=null && a2!=null ? a2-a1 : 0,
+      waiting:g.rows.filter(r=>r.state==='sent').length
     });
   }).sort(byGrade);
+  month.source=data;
+  return month.groups;
 }
-const monthLabel = () => { const m = month.m || $('tMonthSel').value; return m.slice(5) + '/' + m.slice(0, 4); };
+const evaluation = g => month.evals[g.k] == null ? g.legacyEval : month.evals[g.k];
+function groupMonth() {
+  const grade=$('tCls').value;
+  return combinedGroups().filter(g=>grade==='ALL'||courseKey(g.grade)===courseKey(grade));
+}
+function filteredGroups() {
+  const f=$('tFilter').value, q=fold($('tStuSearch').value);
+  return groupMonth().filter(g=>(!q||fold(g.name).includes(q)) && (f==='all' ||
+    (f==='both' && g.tb && g.rows.length) || (f==='only' && g.tb && !g.rows.length) ||
+    (f==='missing' && g.linked && !g.tb) || (f==='done' && evaluation(g).trim()) ||
+    (f==='todo' && !evaluation(g).trim())));
+}
+function classOptions() {
+  const sel=$('tCls'), current=sel.value;
+  const grades=new Map();
+  for (const g of combinedGroups()) grades.set(courseKey(g.grade),g.grade);
+  const entries=[...grades.values()].sort((a,b)=>a.localeCompare(b,'vi',{numeric:true}));
+  sel.innerHTML='<option value="ALL">Tất cả các lớp</option>'+entries.map(x=>'<option>'+esc(x)+'</option>').join('');
+  sel.value=grades.get(courseKey(current)) || 'ALL';
+}
+function noteFor(g) {
+  return g.blocked ? 'Trùng tên hoặc mã học sinh chưa khớp. Cần kiểm tra danh sách trước khi gửi.' :
+    !g.linked ? 'Chưa kết nối Trả Bài.' : !g.tb ? 'Không tìm thấy lượt nộp khớp họ tên và lớp trong tháng.' : '';
+}
+function vocabText(g) {
+  if (!g.tb) return noteFor(g);
+  const s=g.tb.stats;
+  return `${s.count} lượt nộp trong ${s.days} ngày · ${s.correct}/${s.total} từ đúng ngay lần đầu (${s.rate})`;
+}
+function vocabPanel(g) {
+  if (!g.tb) return '<div class="tb-empty">'+esc(noteFor(g))+'</div>';
+  const s = g.tb.stats;
+  return `<section class="vocab">
+    <div class="vocab-top"><b>Trả bài từ vựng</b><strong>${s.rate}</strong></div>
+    <div class="vocab-meter"><span style="width:${100*s.correct/s.total}%"></span></div>
+    <div class="vocab-line">${s.correct}/${s.total} từ đúng ngay lần đầu · ${s.count} lượt nộp · ${s.days} ngày</div>
+    ${s.review.length ? '<p><b>Cần ôn</b> · '+esc(s.review.join(', '))+'</p>':''}
+    <details><summary>Xem ${s.lessons.length} bài và từng lượt nộp</summary>
+    ${g.tb.items.map(r=>'<div class="vocab-row"><span>'+esc(shortDate(r.date))+'</span><span>'+esc(r.lesson)+(r.part?' · '+esc(r.part):'')+'</span><b>'+r.score+'/'+r.total+'</b></div>').join('')}
+    </details></section>`;
+}
+function vocabPrint(g) {
+  if (!g.tb) return '<p>'+esc(noteFor(g))+'</p>';
+  const s=g.tb.stats;
+  return '<p class="rp-vocab"><b>'+esc(vocabText(g))+'</b>'+
+    (s.review.length?'<br>Từ cần ôn · '+esc(s.review.join(', ')):'')+'</p>'+
+    '<table class="rp-tb vocab-table"><thead><tr><th>Bài từ vựng</th><th>Lượt nộp</th><th>Đúng lần đầu</th><th>Tỷ lệ</th></tr></thead><tbody>'+
+    s.lessons.map(x=>'<tr><td>'+esc(x.name)+'</td><td>'+x.n+'</td><td>'+x.score+'/'+x.total+'</td><td>'+sc(x.score*100/x.total)+'%</td></tr>').join('')+'</tbody></table>';
+}
 function autoComment(g) {
-  const parts = [];
-  let s = `Trong tháng ${monthLabel()}, con đi học ${g.present}/${g.rows.length} buổi`;
-  if (g.late) s += `, đi trễ ${g.late} buổi`;
-  if (g.absent) s += `, vắng ${g.absent} buổi`;
-  parts.push(s + '.');
-  if (g.attN != null) parts.push(`Thái độ và sự tập trung trong giờ học ${word(g.attN)} (${sc(g.attN)}/10).`);
-  if (g.hwN != null) parts.push(`Bài tập và từ vựng ${word(g.hwN)} (${sc(g.hwN)}/10)` + (g.trend >= 0.8 ? ', có tiến bộ rõ so với đầu tháng.' : g.trend <= -0.8 ? ', cuối tháng có phần giảm sút, con cần cố gắng hơn.' : '.'));
-  const lessons = uniq(g.rows.map(r => r.lesson));
-  if (lessons.length) parts.push('Nội dung đã học: ' + lessons.join(', ') + '.');
-  const notes = uniq(g.rows.filter(r => !isAbsent(r)).map(r => r.note)).slice(-3);
-  if (notes.length) parts.push('Nhận xét trên lớp: ' + notes.map(n => n.replace(/[.\s]+$/, '')).join('; ') + '.');
-  const todos = uniq(g.rows.map(r => r.todo)).slice(-3);
-  if (todos.length) parts.push('Con cần ôn thêm: ' + todos.map(n => n.replace(/[.\s]+$/, '')).join('; ') + '.');
-  const avg = [g.attN, g.hwN].filter(x => x != null), m = avg.length ? avg.reduce((a, b) => a + b, 0) / avg.length : null;
-  parts.push(m == null ? 'Mong phụ huynh nhắc con đi học đều hơn.' : m >= 8 ? 'Con đang học rất tốt, mong phụ huynh tiếp tục động viên con.' : m >= 6.5 ? 'Mong phụ huynh nhắc con ôn bài ở nhà để tiến bộ hơn.' : 'Mong phụ huynh phối hợp kèm con ôn bài ở nhà thường xuyên hơn.');
-  return parts.join(' ');
+  const sentences=[];
+  if (g.rows.length) {
+    let intro=`Trong tháng ${monthLabel()}, con đi học ${g.present}/${g.rows.length} buổi`;
+    if (g.late) intro+=`, đi trễ ${g.late} buổi`;
+    if (g.absent) intro+=`, vắng ${g.absent} buổi`;
+    sentences.push(intro+'.');
+  }
+  if (g.attN!=null) sentences.push(`Thái độ học tập của con đạt ${sc(g.attN)}/10.`);
+  if (g.hwN!=null) sentences.push(`Điểm bài tập trung bình trên phiếu là ${sc(g.hwN)}/10.`);
+  if (g.tb) {
+    const t=g.tb.stats;
+    sentences.push(`Con đã trả bài từ vựng ${t.count} lượt trong ${t.days} ngày, đúng ngay lần đầu ${t.correct}/${t.total} từ (${t.rate}).`);
+    if (t.review.length) sentences.push('Mong gia đình cùng con ôn thêm các từ '+t.review.slice(0,5).join(', ')+'.');
+  }
+  const lessons=uniq(g.rows.filter(r=>!isAbsent(r)).map(r=>r.lesson));
+  if (lessons.length) sentences.push('Trên lớp, con đã học '+lessons.join(', ')+'.');
+  const notes=uniq(g.rows.filter(r=>!isAbsent(r)).map(r=>r.note)).slice(-3);
+  return sentences.concat(notes.map(dot)).join(' ').slice(0,4000);
 }
 function renderMonth() {
-  const gs = groupMonth(), f = $('tFilter').value, q = fold($('tStuSearch').value);
-  const done = gs.filter(g => (month.evals[g.k] || '').trim()).length;
-  $('progBar').style.width = gs.length ? (done / gs.length * 100) + '%' : '0';
-  $('progTxt').textContent = gs.length ? `${done}/${gs.length} em đã có nhận xét` : '';
-  const list = gs.filter(g => (f === 'all' || (f === 'done') === !!(month.evals[g.k] || '').trim()) && (!q || fold(g.name).includes(q)));
-  $('sumList').innerHTML = list.length ? list.map(sumCard).join('')
-    : `<div class="card empty"><span class="ic">📭</span>${gs.length ? 'Không có học sinh nào trong bộ lọc này.' : 'Tháng này chưa có buổi nào trợ giảng đã gửi.'}</div>`;
-  $('btnCopyAll').textContent = APP ? '📤 Gửi tất cả (Zalo)' : '📋 Copy tất cả (Zalo)';
+  if (!teacherPass || tSub.cur!=='month' || !month.loaded) return;
+  if (Family.busy()) {
+    $('sumList').innerHTML='<div class="card empty">Đang ghép điểm danh với kết quả Trả Bài…</div>';
+    $('monthlyActions').disabled=true; return;
+  }
+  classOptions();
+  const gs=groupMonth(), list=filteredGroups(), done=gs.filter(g=>evaluation(g).trim()).length;
+  $('progBar').style.width=gs.length?done*100/gs.length+'%':'0';
+  $('progTxt').textContent=gs.length?done+'/'+gs.length+' em đã có nhận xét':'';
+  $('monthlyActions').disabled=!list.length;
+  $('sumList').innerHTML=list.length?list.map(sumCard).join(''):
+    '<div class="card empty">'+(gs.length?'Không có học sinh khớp bộ lọc.':'Chưa có dữ liệu trong tháng đã chọn.')+'</div>';
+  $('btnCopyAll').textContent='Sao chép nhóm đã lọc';
 }
+function exportSummary() {
+  const list=filteredGroups(); if(!list.length || Family.busy()) return;
+  const rows=[['Tháng','Học sinh','Lớp','Buổi có mặt','Tổng buổi','Trễ','Vắng','Thái độ /10','Bài tập /10','Lượt nộp','Ngày trả bài','Từ đúng lần đầu','Tổng từ','Tỷ lệ đúng','Từ ôn','Trạng thái','Nhận xét']];
+  for(const g of list) {
+    const t=g.tb && g.tb.stats, a=g.rows.length;
+    if (g.blocked) {rows.push([month.m,g.name,g.grade,...Array(12).fill(''),noteFor(g),'']);continue;}
+    rows.push([month.m,g.name,g.grade,a?g.present:'',a||'',a?g.late:'',a?g.absent:'',g.attN,g.hwN,
+      t&&t.count,t&&t.days,t&&t.correct,t&&t.total,t&&t.rate,t&&t.review.join(', '),noteFor(g)||(!a?'Chỉ có Trả Bài':'Đã ghép'),evaluation(g)]);
+  }
+  const quote=v=>{
+    let s=v==null?'':String(v);
+    if (/^\s*[=+@-]/.test(s)) s="'"+s;
+    return '"'+s.replace(/"/g,'""')+'"';
+  };
+  const csv='\ufeff'+rows.map(r=>r.map(quote).join(',')).join('\r\n'), name='BaoCao_'+month.m+'.csv';
+  if (APP && APP.saveFile) return APP.saveFile(name,'text/csv',csv);
+  const a=document.createElement('a'); a.href=URL.createObjectURL(new Blob([csv],{type:'text/csv;charset=utf-8'}));
+  a.download=name; a.click(); setTimeout(()=>URL.revokeObjectURL(a.href),2000);
+}
+
 function sumCard(g) {
-  const ev = month.evals[g.k] || '';
-  return `<div class="sum ${ev.trim() ? 'done' : ''}" data-k="${esc(g.k)}">
-    <div class="sum-head"><div style="display:flex;gap:10px;align-items:center"><div class="av" style="background:${colorOf(g.name)}">${esc(initials(g.name))}</div><div><b style="font-size:16px">${esc(g.name)}</b> <span class="muted">${esc(g.grade)}</span></div></div>
-      <span class="pill ${ev.trim() ? 'p-present' : 'p-todo'}" data-evbadge>${ev.trim() ? '✅ Đã có nhận xét' : '✏️ Chưa có nhận xét'}</span></div>
-    <div class="stats">
-      <span class="stat">📅 <b>${g.present}/${g.rows.length}</b> buổi</span>
-      ${g.late ? `<span class="stat">⏰ trễ <b>${g.late}</b></span>` : ''}${g.absent ? `<span class="stat">❌ vắng <b>${g.absent}</b></span>` : ''}
-      <span class="stat">🙂 Thái độ <b>${sc(g.attN)}</b></span><span class="stat">📚 Bài tập <b>${sc(g.hwN)}</b></span>
-      ${g.trend >= 0.8 ? '<span class="stat" style="background:var(--ok-l)">📈 tiến bộ</span>' : g.trend <= -0.8 ? '<span class="stat" style="background:var(--bad-l)">📉 giảm</span>' : ''}
-      ${g.waiting ? `<span class="stat" style="background:var(--sky-l)">${g.waiting} buổi chờ xác nhận</span>` : ''}
-    </div>
-    <details class="tl"><summary>Xem từng buổi (${g.rows.length})</summary>
-      ${g.rows.map(r => `<div class="tl-row"><b>${shortDate(r.date)}</b> · ${STATUS[r.status]}${!isAbsent(r) && r.att != null ? ' · Thái độ ' + r.att : ''}${!isAbsent(r) && r.hw != null ? ' · Bài tập ' + r.hw : ''}${r.lesson ? ' · <i>' + esc(r.lesson) + '</i>' : ''}
-        ${r.note ? '<div>💬 ' + esc(r.note) + '</div>' : ''}${r.trabai ? '<div>🔗 ' + esc(r.trabai) + '</div>' : ''}${r.todo ? '<div>📌 ' + esc(r.todo) + '</div>' : ''}${r.teacher_note ? '<div>👩‍🏫 ' + esc(r.teacher_note) + '</div>' : ''}</div>`).join('')}
-    </details>
-    <label>Nhận xét tổng hợp gửi phụ huynh <span class="saved" data-saved></span></label>
-    <div class="note-box"><button class="mic" data-act="mic2">🎤 Nói</button><textarea rows="6" data-ev placeholder="Bấm ✨ để tạo bản nháp từ các buổi học, rồi sửa lại cho phù hợp…">${esc(ev)}</textarea></div>
+  const ev=evaluation(g), safe=esc(g.name)+' <span class="muted">'+esc(g.grade)+'</span>';
+  if (g.blocked) return `<div class="sum hold"><b>${safe}</b><p>${esc(noteFor(g))}</p></div>`;
+  return `<div class="sum ${ev.trim()?'done':''}" data-k="${esc(g.k)}">
+    <div class="sum-head"><div class="student-label"><div class="av" style="background:${colorOf(g.name)}">${esc(initials(g.name))}</div><b>${safe}</b></div>
+      <span class="pill ${ev.trim()?'p-present':'p-todo'}" data-evbadge>${ev.trim()?'Đã có nhận xét':'Chưa có nhận xét'}</span></div>
+    ${g.rows.length ? `<div class="stats">
+      <span class="stat">Đi học <b>${g.present}/${g.rows.length}</b> buổi</span>
+      ${g.late?'<span class="stat">Trễ <b>'+g.late+'</b></span>':''}
+      ${g.absent?'<span class="stat">Vắng <b>'+g.absent+'</b></span>':''}
+      <span class="stat">Thái độ <b>${sc(g.attN)}</b></span><span class="stat">Bài tập <b>${sc(g.hwN)}</b></span>
+      ${g.waiting?'<span class="stat" style="background:var(--warn-l)">'+g.waiting+' buổi chờ xác nhận</span>':''}
+    </div>` : '<p class="muted">Chưa có phiếu điểm danh đã gửi trong tháng.</p>'}
+    ${vocabPanel(g)}
+    ${g.rows.length ? `<details class="tl"><summary>Xem ${g.rows.length} buổi học</summary>
+      ${g.rows.map(r=>`<div class="tl-row"><b>${shortDate(r.date)}</b> · ${STATUS[r.status]}${!isAbsent(r)&&r.att!=null?' · Thái độ '+r.att:''}${!isAbsent(r)&&r.hw!=null?' · Bài tập '+r.hw:''}${r.lesson?' · '+esc(r.lesson):''}
+        ${r.note?'<div>Nhận xét · '+esc(r.note)+'</div>':''}${r.trabai?'<div>Trả Bài trên phiếu · '+esc(r.trabai)+'</div>':''}${r.todo?'<div>Dặn dò · '+esc(r.todo)+'</div>':''}${r.teacher_note?'<div>Ghi chú nội bộ · '+esc(r.teacher_note)+'</div>':''}</div>`).join('')}
+    </details>`:''}
+    <label>Nhận xét gửi phụ huynh <span class="saved" data-saved></span></label>
+    <div class="note-box"><button class="mic" data-act="mic2">🎤 Nói</button><textarea maxlength="4000" rows="4" data-ev placeholder="Tạo nhận xét từ hai nguồn hoặc viết tại đây…">${esc(ev)}</textarea></div>
     <div class="tools" style="margin-top:8px">
-      <button class="btn-pri btn-sm" data-sact="auto">✨ Tạo nhận xét</button>
-      <button class="btn-sky btn-sm" data-sact="zalo">${APP ? '📤 Gửi Zalo' : '📋 Copy gửi Zalo'}</button>
-      <button class="btn-sm" data-sact="print">🖨 In / PDF</button>
+      <button class="btn-pri btn-sm" data-sact="auto">Tạo nhận xét</button>
+      <button class="btn-sm" data-sact="preview">Xem trước</button>
+      <button class="btn-sky btn-sm" data-sact="zalo">${APP?'Chia sẻ Zalo':'Copy gửi Zalo'}</button>
+      <button class="btn-sm" data-sact="print">In / PDF</button>
     </div>
   </div>`;
 }
-const evTimers = {};
+
+const evTimers = {}, evSaves = {};
 function saveEval(k, text, el) {
+  if (k.length>120) return toast('Tên và lớp quá dài để lưu. Hãy rút ngắn trong danh sách.');
   month.evals[k] = text;
   const card = el && el.closest('.sum');
   if (card) {
@@ -660,12 +960,19 @@ function saveEval(k, text, el) {
     const b = card.querySelector('[data-evbadge]'); b.className = 'pill ' + (text.trim() ? 'p-present' : 'p-todo'); b.textContent = text.trim() ? '✅ Đã có nhận xét' : '✏️ Chưa có nhận xét';
     const sv = card.querySelector('[data-saved]'); sv.textContent = 'đang lưu…'; sv.style.color = '';
   }
-  clearTimeout(evTimers[k]);
-  evTimers[k] = setTimeout(async () => {
-    const g = groupMonth().find(x => x.k === k), sv = card && card.querySelector('[data-saved]');
-    try { await api('/api/teacher/eval', { method: 'POST', body: { month: month.m, student: g ? g.name : k, text } }); if (sv) sv.textContent = '✓ đã lưu'; }
+  const m = month.m, timerKey = m + '|' + k;
+  clearTimeout(evTimers[timerKey]);
+  evTimers[timerKey] = setTimeout(async () => {
+    const sv = card && card.querySelector('[data-saved]');
+    if (!teacherPass) return;
+    const previous = evSaves[timerKey] || Promise.resolve();
+    const save = previous.catch(() => {}).then(() => api('/api/teacher/eval', {method:'POST',body:{month:m, student:k, text}}));
+    evSaves[timerKey] = save;
+    try { await save; if (sv && el.value === text) sv.textContent = '✓ đã lưu'; }
     catch (e) { if (sv) { sv.textContent = '⚠️ chưa lưu'; sv.style.color = 'var(--bad)'; } toast('Chưa lưu được nhận xét: ' + e.message); }
-    const gs = groupMonth(), done = gs.filter(x => (month.evals[x.k] || '').trim()).length;
+    if (evSaves[timerKey] === save) delete evSaves[timerKey];
+    if (month.m !== m) return;
+    const gs = groupMonth(), done = gs.filter(x => evaluation(x).trim()).length;
     $('progBar').style.width = gs.length ? (done / gs.length * 100) + '%' : '0';
     $('progTxt').textContent = `${done}/${gs.length} em đã có nhận xét`;
   }, 700);
@@ -673,10 +980,17 @@ function saveEval(k, text, el) {
 $('sumList').addEventListener('input', ev => { if (ev.target.matches('textarea[data-ev]')) saveEval(ev.target.closest('.sum').dataset.k, ev.target.value, ev.target); });
 $('sumList').addEventListener('click', async ev => {
   const btn = ev.target.closest('button'); if (!btn) return;
+  if (!teacherPass || Family.busy()) return;
   const card = btn.closest('.sum'), k = card.dataset.k, g = groupMonth().find(x => x.k === k), ta = card.querySelector('textarea[data-ev]');
+  if (!g || g.blocked) return;
+  if (btn.dataset.sact==='preview') {
+    if (await ask('Xem trước · '+g.name,zaloText(g),APP?'Chia sẻ':'Sao chép') && teacherPass && card.isConnected) shareText(zaloText(g),'Báo cáo '+g.name);
+    return;
+  }
   if (btn.dataset.act === 'mic2') return toggleMic(btn, ta);
   if (btn.dataset.sact === 'auto') {
     if (ta.value.trim() && !await ask('Thay nhận xét hiện tại?', 'Nhận xét đang có sẽ được thay bằng bản tạo tự động.', 'Thay')) return;
+    if (!card.isConnected) return;
     ta.value = autoComment(g); saveEval(k, ta.value, ta); ta.focus();
   } else if (btn.dataset.sact === 'zalo') shareText(zaloText(g), 'Báo cáo ' + g.name);
   else if (btn.dataset.sact === 'print') printReports([g]);
@@ -686,72 +1000,90 @@ function shareText(text, title) {
   copyText(text).then(() => toast('Đã copy – mở Zalo và dán gửi phụ huynh.'), () => toast('Không copy được, thử lại nhé.'));
 }
 async function draftAll() {
-  const gs = groupMonth().filter(g => !(month.evals[g.k] || '').trim());
+  const snapshot=month, gs = filteredGroups().filter(g => !g.blocked && g.k.length<=120 && !evaluation(g).trim());
   if (!gs.length) return toast('Em nào cũng đã có nhận xét rồi.');
   if (!await ask(`Tạo nhận xét cho ${gs.length} em chưa có?`, 'Em đã có nhận xét sẽ giữ nguyên. Hãy đọc lại và sửa trước khi gửi.', '✨ Tạo')) return;
-  const items = gs.map(g => ({ student: g.name, text: autoComment(g) }));
+  if (snapshot!==month || Family.busy() || !teacherPass) return;
+  const items = gs.map(g => ({ student: g.k, text: autoComment(g) }));
   try {
-    await api('/api/teacher/evals', { method: 'POST', body: { month: month.m, items } });
-    gs.forEach((g, i) => month.evals[g.k] = items[i].text);
+    for (let i=0;i<items.length;i+=40) {
+      if (snapshot!==month || !teacherPass) return;
+      const chunk=items.slice(i,i+40);
+      await api('/api/teacher/evals', {method:'POST',body:{month:snapshot.m,items:chunk}});
+      if (snapshot!==month) return;
+      chunk.forEach(x=>month.evals[x.student]=x.text);
+    }
     renderMonth(); toast(`Đã tạo nhận xét cho ${gs.length} em.`);
   } catch (e) { toast('Chưa tạo được: ' + e.message); }
 }
 const tName = () => settings.teacherName || '';
 function zaloText(g) {
-  const ev = (month.evals[g.k] || '').trim(), tn = tName(), ln = [];
-  ln.push(`📋 BÁO CÁO HỌC TẬP THÁNG ${monthLabel()}`);
-  ln.push(`Học sinh: ${g.name} – ${g.grade}`, '');
-  ln.push('📊 KẾT QUẢ THÁNG NÀY');
-  ln.push(`• Đi học: ${g.present}/${g.rows.length} buổi` + (g.late ? `, đi trễ ${g.late} buổi` : '') + (g.absent ? `, vắng ${g.absent} buổi` : ''));
-  if (g.attN != null) ln.push(`• Thái độ học tập: ${sc(g.attN)}/10 – ${word(g.attN)}`);
-  if (g.hwN != null) ln.push(`• Bài tập & từ vựng: ${sc(g.hwN)}/10 – ${word(g.hwN)}` + (g.trend >= 0.8 ? ' (có tiến bộ)' : ''));
-  if (ev) ln.push('', '⭐ NHẬN XÉT CỦA GIÁO VIÊN', ev);
-  ln.push('', '🗓 CHI TIẾT TỪNG BUỔI');
-  g.rows.forEach(r => {
-    let s = `▫️ ${shortDate(r.date)}: ${STATUS_ICON[r.status].slice(2)}`;
-    if (!isAbsent(r)) s += (r.att != null ? ` · Thái độ ${r.att}/10` : '') + (r.hw != null ? ` · Bài tập ${r.hw}/10` : '');
-    ln.push(s);
-    if (r.lesson) ln.push(`   Bài học: ${cap(r.lesson)}`);
-    if (r.note) ln.push(`   Nhận xét: ${dot(r.note)}`);
-  });
-  const todos = uniq(g.rows.map(r => r.todo)).slice(-3);
-  if (todos.length) ln.push('', '📌 CON CẦN ÔN Ở NHÀ', ...todos.map(x => '• ' + dot(x)));
-  ln.push('', 'Cảm ơn phụ huynh đã đồng hành cùng con! 🌷' + (tn ? `\n${tn}` : ''));
+  const ev=evaluation(g).trim(), tn=tName(), ln=[];
+  ln.push('BÁO CÁO HỌC TẬP THÁNG '+monthLabel(),g.name+' · '+g.grade,'','ĐIỂM DANH');
+  if (g.rows.length) {
+    ln.push(`• Đi học ${g.present}/${g.rows.length} buổi${g.late?', trễ '+g.late+' buổi':''}${g.absent?', vắng '+g.absent+' buổi':''}.`);
+    if(g.attN!=null) ln.push('• Thái độ học tập: '+sc(g.attN)+'/10');
+    if(g.hwN!=null) ln.push('• Bài tập trên phiếu: '+sc(g.hwN)+'/10');
+  } else ln.push('Chưa có phiếu điểm danh đã gửi trong tháng.');
+  ln.push('','TRẢ BÀI TỪ VỰNG',vocabText(g));
+  if (g.tb) {
+    const t=g.tb.stats;
+    t.lessons.forEach(x=>ln.push('• '+x.name+' — '+x.score+'/'+x.total+' từ'+(x.n>1?' ('+x.n+' lượt)':'')));
+    if(t.review.length) ln.push('Từ cần ôn: '+t.review.join(', ')+'.');
+  }
+  if(ev)ln.push('','NHẬN XÉT CỦA GIÁO VIÊN',ev);
+  if (g.rows.length) ln.push('','CHI TIẾT BUỔI HỌC');
+  for(const r of g.rows) {
+    let line=shortDate(r.date)+' · '+STATUS[r.status];
+    if(!isAbsent(r)) line+=(r.att!=null?' · Thái độ '+r.att+'/10':'')+(r.hw!=null?' · Bài tập '+r.hw+'/10':'');
+    ln.push(line);
+    if(r.lesson)ln.push('   Bài học: '+cap(r.lesson));
+    if(r.note && !isAbsent(r))ln.push('   Nhận xét: '+dot(r.note));
+  }
+  const todo=uniq(g.rows.map(r=>r.todo)).slice(-5);
+  if(todo.length)ln.push('','DẶN DÒ',...todo.map(s=>'• '+dot(s)));
+  ln.push('','Cảm ơn phụ huynh đã đồng hành cùng con!'+(tn?'\n'+tn:''));
   return ln.join('\n');
 }
 async function copyAll() {
-  const gs = groupMonth(); if (!gs.length) return toast('Chưa có dữ liệu.');
-  const missing = gs.filter(g => !(month.evals[g.k] || '').trim()).length;
-  if (missing && !await ask(`${missing} em chưa có nhận xét tổng hợp`, 'Vẫn gửi / copy báo cáo cả lớp?', 'Vẫn tiếp tục')) return;
-  shareText(gs.map(zaloText).join('\n\n━━━━━━━━━━━━━━━━\n\n'), 'Báo cáo tháng ' + monthLabel());
+  const gs=filteredGroups().filter(g=>!g.blocked), snapshot=month;
+  if(!gs.length||Family.busy()) return toast('Chưa có báo cáo để sao chép.');
+  if(gs.length>1 && !await ask('Sao chép '+gs.length+' báo cáo vào cùng một văn bản?',
+    'Bản gộp chỉ dùng nội bộ. Để gửi phụ huynh, hãy chọn riêng từng em.','Sao chép nội bộ'))return;
+  if(snapshot!==month || !teacherPass || Family.busy())return;
+  try { await copyText(gs.map(zaloText).join('\n\n━━━━━━━━━━━━━━━━\n\n')); toast('Đã sao chép '+gs.length+' báo cáo.'); }
+  catch(e){ toast('Chưa sao chép được.'); }
 }
 function reportHTML(g) {
-  const ev = (month.evals[g.k] || '').trim(), todos = uniq(g.rows.map(r => r.todo)).slice(-5), tn = tName();
-  const tile = (label, big, small) => `<div class="rp-tile"><div class="rp-tl">${label}</div><div class="rp-big">${big}</div><div class="rp-sm">${small}</div></div>`;
+  const ev=evaluation(g).trim(),todos=uniq(g.rows.map(r=>r.todo)).slice(-5),tn=tName();
+  const tile=(label,big,small)=>`<div class="rp-tile"><div class="rp-tl">${label}</div><div class="rp-big">${big}</div><div class="rp-sm">${small}</div></div>`;
   return `<div class="rp">
     <div class="rp-top"><div class="rp-school">${esc(settings.school || 'MS. NGHI ENGLISH')}</div>
-      <h2>PHIẾU BÁO CÁO HỌC TẬP</h2><div class="rp-month">Tháng ${monthLabel()}</div></div>
-    <div class="rp-info"><div>Học sinh: <b>${esc(g.name)}</b></div><div>Lớp: <b>${esc(g.grade)}</b></div>${tn ? `<div>Giáo viên: <b>${esc(tn)}</b></div>` : ''}</div>
-    <h3>1. Kết quả tháng này</h3>
-    <div class="rp-tiles">
-      ${tile('Đi học', `${g.present}/${g.rows.length} buổi`, [g.late ? `Đi trễ ${g.late} buổi` : '', g.absent ? `Vắng ${g.absent} buổi` : ''].filter(Boolean).join(' · ') || 'Đi học đầy đủ')}
-      ${tile('Thái độ học tập', g.attN == null ? '–' : sc(g.attN) + '/10', wordCap(g.attN))}
-      ${tile('Bài tập & từ vựng', g.hwN == null ? '–' : sc(g.hwN) + '/10', wordCap(g.hwN) + (g.trend >= 0.8 ? ' · có tiến bộ' : ''))}
-    </div>
-    <h3>2. Nhận xét của giáo viên</h3>
-    ${ev ? `<div class="rp-box">${esc(ev)}</div>` : '<div class="rp-lines"><div></div><div></div><div></div></div>'}
-    <h3>3. Chi tiết từng buổi học</h3>
+      <h2>BÁO CÁO HỌC TẬP</h2><div class="rp-month">Tháng ${monthLabel()}</div></div>
+    <div class="rp-info"><div>Học sinh: <b>${esc(g.name)}</b></div><div><b>${esc(/^lớp\s/i.test(g.grade)?g.grade:'Lớp '+g.grade)}</b></div>${tn?'<div>Giáo viên: <b>'+esc(tn)+'</b></div>':''}</div>
+    <h3>Điểm danh và đánh giá trên lớp</h3>
+    ${g.rows.length ? `<div class="rp-tiles">
+      ${tile('Đi học',g.present+'/'+g.rows.length+' buổi',[g.late?'Trễ '+g.late+' buổi':'',g.absent?'Vắng '+g.absent+' buổi':''].filter(Boolean).join(' · ')||'Đi học đầy đủ')}
+      ${tile('Thái độ học tập',g.attN==null?'–':sc(g.attN)+'/10',wordCap(g.attN))}
+      ${tile('Bài tập trên phiếu',g.hwN==null?'–':sc(g.hwN)+'/10',wordCap(g.hwN))}
+    </div>` : '<p>Chưa có phiếu điểm danh đã gửi trong tháng.</p>'}
+    <h3>Trả bài từ vựng</h3>${vocabPrint(g)}
+    <h3>Nhận xét của giáo viên</h3>
+    ${ev?'<div class="rp-box">'+esc(ev)+'</div>':'<div class="rp-lines"><div></div><div></div></div>'}
+    ${g.rows.length?`<h3>Chi tiết từng buổi học</h3>
     <table class="rp-tb"><thead><tr><th>Ngày</th><th>Đi học</th><th>Thái độ</th><th>Bài tập</th><th>Bài học và nhận xét</th></tr></thead><tbody>
-    ${g.rows.map(r => `<tr><td class="nw">${shortDate(r.date)}</td><td class="nw">${STATUS_ICON[r.status]}</td>
-      <td class="c">${isAbsent(r) || r.att == null ? '–' : r.att + '/10'}</td><td class="c">${isAbsent(r) || r.hw == null ? '–' : r.hw + '/10'}</td>
-      <td>${r.lesson ? `<b>${esc(cap(r.lesson))}</b><br>` : ''}${esc(dot(r.note)) || (isAbsent(r) ? 'Con nghỉ buổi này.' : '')}${r.trabai ? `<div class="tb">Trả bài: ${esc(r.trabai)}</div>` : ''}</td></tr>`).join('')}
-    </tbody></table>
-    ${todos.length ? `<h3>4. Con cần ôn ở nhà</h3><ul class="rp-ul">${todos.map(x => `<li>${esc(dot(x))}</li>`).join('')}</ul>` : ''}
+    ${g.rows.map(r=>`<tr><td class="nw">${shortDate(r.date)}</td><td>${STATUS[r.status]}</td>
+      <td class="c">${isAbsent(r)||r.att==null?'–':r.att+'/10'}</td><td class="c">${isAbsent(r)||r.hw==null?'–':r.hw+'/10'}</td>
+      <td>${r.lesson?'<b>'+esc(cap(r.lesson))+'</b><br>':''}${isAbsent(r)?'Con nghỉ buổi này.':esc(dot(r.note))}</td></tr>`).join('')}
+    </tbody></table>`:''}
+    ${todos.length?'<h3>Dặn dò</h3><ul class="rp-ul">'+todos.map(x=>'<li>'+esc(dot(x))+'</li>').join('')+'</ul>':''}
     <div class="rp-sign"><div>Phụ huynh<br><small>(ký, ghi rõ họ tên)</small></div><div>Giáo viên<br><small>${esc(tn)}</small></div></div>
   </div>`;
 }
+
 function printReports(list) {
-  list = list || groupMonth(); if (!list.length) return toast('Chưa có dữ liệu để in.');
+  if (Family.busy() || !teacherPass) return;
+  list = (list || filteredGroups()).filter(g=>!g.blocked); if (!list.length) return toast('Chưa có dữ liệu để in.');
   $('printArea').innerHTML = list.map(reportHTML).join('');
   const title = list.length === 1 ? 'BaoCao_' + list[0].name + '_' + month.m : 'BaoCao_' + month.m;
   setTimeout(() => { if (APP && APP.print) APP.print(title); else window.print(); }, 120);
@@ -762,7 +1094,7 @@ function exportCSV(rows) {
   const head = ['Ngày', 'Học sinh', 'Lớp', 'Giờ', 'Điểm danh', 'Thái độ', 'Bài tập', 'Nộp bài', 'Bài học', 'Trả Bài', 'Nhận xét', 'Dặn dò', 'Ghi chú GV', 'Trợ giảng', 'Trạng thái', 'Nhận xét tháng'];
   const q = v => '"' + String(v == null ? '' : v).replace(/"/g, '""') + '"';
   const lines = rows.map(r => [vnDate(r.date), r.student, r.grade, r.slot, STATUS[r.status], r.att, r.hw, (HWS[r.hw_status] || '').slice(2), r.lesson, r.trabai, r.note, r.todo, r.teacher_note, r.ta,
-    r.state === 'final' ? 'Đã xác nhận' : r.state === 'sent' ? 'Chờ xác nhận' : 'Nháp', month.evals[norm(r.student)] || ''].map(q).join(','));
+    r.state === 'final' ? 'Đã xác nhận' : r.state === 'sent' ? 'Chờ xác nhận' : 'Nháp', month.evals['@dd2'+studentKey(r.student,r.grade)] || month.evals[norm(r.student)] || ''].map(q).join(','));
   const csv = '﻿' + [head.map(q).join(',')].concat(lines).join('\r\n'), name = 'DiemDanh_' + (month.m || todayISO()) + '.csv';
   if (APP && APP.saveFile) return APP.saveFile(name, 'text/csv', csv);
   const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' })); a.download = name; a.click();

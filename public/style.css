@@ -217,3 +217,72 @@ dialog::backdrop { background: rgba(16, 32, 27, .45); }
   body { background: #fff; padding: 0; }
   .rp { padding: 14mm 14mm 10mm; page-break-after: always; break-after: page; } .rp:last-child { page-break-after: auto; break-after: auto; }
 }
+
+/* Báo cáo tháng */
+.month-heading, #tbLink, .tb-actions, .vocab-top, .student-label {display:flex;align-items:center;gap:10px}
+.month-heading, #tbLink, .vocab-top {justify-content:space-between}
+.month-heading h2 {font-size:21px;margin:0 0 2px;line-height:1.2;color:var(--pri-d)}
+.month-heading>div:last-child {min-width:170px}
+#tbLink {margin:16px 0;padding:14px;background:#eef7ff;border:1px solid #c9e4fa;border-radius:12px;flex-wrap:wrap}
+#tbLink.linked {background:#ecfdf5;border-color:#9edfcc}
+.tb-intro {flex:1 1 220px;min-width:0}
+.tb-intro b {color:#075985}
+.linked .tb-intro b {color:#066450}
+#tbStatus {font-size:13px;line-height:1.45;margin-top:3px;color:#35546c}
+#tbStatus.error {color:#a31d35}
+.tb-actions {flex-wrap:wrap;gap:6px}
+#tbPin {width:191px;font-size:14px;min-width:0}
+#monthlyActions {padding:0;margin:0;border:0;min-width:0}
+#monthlyActions button {font-size:13px}
+#tMonth {scroll-margin-top:172px}
+#tMonth #tbPin, #tMonth input, #tMonth textarea {scroll-margin-top:182px}
+#tMonth .sum {scroll-margin-top:172px}
+.report-tip {margin-top:12px;font-size:13px;color:var(--mut)}
+.report-tip summary, .vocab summary {cursor:pointer;color:var(--pri-d);font-weight:650}
+.sum.hold {border-color:#efc486;background:#fffbeb}
+.sum {overflow-wrap:anywhere}
+.student-label {font-size:17px}
+.vocab {background:#f0f9f8;border-radius:12px;margin:12px 0;padding:12px 14px;color:#103f3b}
+.vocab-top strong {font-size:20px;font-weight:800;color:#076357}
+.vocab-meter {height:6px;background:#d6e9e5;border-radius:6px;margin:6px 0 8px;overflow:hidden}
+.vocab-meter span {height:100%;background:#0f8777;display:block}
+.vocab-line, .vocab details, .vocab p {font-size:13px}
+.vocab details, .vocab p {margin:7px 0 0}
+.vocab-row {display:grid;grid-template-columns:88px 1fr auto;align-items:baseline;gap:8px;padding:7px 0;border-top:1px solid #cce4e1}
+.vocab-row:first-of-type {margin-top:9px}
+.tb-empty {color:var(--mut);font-size:13px;margin:10px 0}
+.rp h3 {break-after:avoid}
+.rp-tb tr, .rp-sign, .rp-tiles, .rp-box {break-inside:avoid}
+.rp, .rp-vocab {overflow-wrap:anywhere}
+.rp-vocab {margin:3px 0 8px}
+#dlgM {overflow-y:auto;max-height:55vh;overflow-wrap:anywhere}
+@media (max-width:620px) {
+  .month-heading {flex-direction:column;align-items:stretch}
+  .month-heading h2 {font-size:19px}
+  .month-grid {grid-template-columns: minmax(0,.85fr) minmax(0,1.15fr)}
+  .month-grid>div:nth-child(3) {grid-column:1/-1}
+  .tb-actions {width:100%}
+  #tbPin {flex:1;width:110px}
+  #tbLink {padding:10px;margin:12px 0}
+  #monthlyActions {display:grid;grid-template-columns:1fr 1fr;gap:6px}
+  #monthlyActions button {padding:7px;font-size:12px;line-height:1.35;min-height:44px}
+  #sumList .tools button {flex:1 0 43%;min-height:40px}
+  #tMonth select {font-size:14px;padding:8px 5px}
+  #tMonth .sum-head {gap:6px}
+}
+@media print {
+  @page {size:A4;margin:12mm}
+  .rp {padding:0;font-size:14px;line-height:1.42}
+  .rp-sign small {display:block;margin-top:3px}
+  .rp-info {margin:10px 0}
+  .rp-vocab {margin-bottom:11px}
+  .rp h2 {font-size:19px}
+  .rp h3 {font-size:16px;margin:16px 0 7px}
+  .rp-tiles {gap:7px}
+  .rp-tile {padding:6px}
+  .rp-tl,.rp-sm,.rp-tb,.rp-tb th,.rp-tb td,.rp-ul,.rp-box,.rp-info {font-size:13px}
+  .rp-tb th,.rp-tb td {padding:6px 8px}
+  .rp-big {font-size:19px}
+  .rp-box {line-height:1.5;padding:9px}
+  .rp-sign {min-height:62px;margin-top:18px}
+}

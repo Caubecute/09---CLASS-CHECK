@@ -6,7 +6,7 @@
 <meta name="theme-color" content="#0b4f4a">
 <title>Điểm Danh – Ms. Nghi English</title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%230f766e'/%3E%3Cpath d='M18 33l9 9 19-20' stroke='white' stroke-width='7' fill='none' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
-<link rel="stylesheet" href="/style.css?v=3">
+<link rel="stylesheet" href="/style.css?v=221">
 </head>
 <body>
 <header>
@@ -127,21 +127,34 @@
 
       <!-- Báo cáo phụ huynh -->
       <div id="tMonth" class="hidden">
-        <div class="card">
-          <div class="grid">
-            <div><label for="tMonthSel">Tháng</label><input id="tMonthSel" type="month"></div>
+        <div class="card month-hub">
+          <div class="month-heading"><div><h2>Báo cáo phụ huynh</h2><div class="muted">Điểm danh và trả bài từ vựng</div></div>
+            <div><label for="tMonthSel">Tháng báo cáo</label><input id="tMonthSel" type="month"></div>
+          </div>
+          <section id="tbLink">
+            <div class="tb-intro"><b>Trả Bài</b><div id="tbStatus" role="status" aria-live="polite"></div></div>
+            <div class="tb-actions"><input id="tbPin" type="password" placeholder="PIN giáo viên Trả Bài" aria-label="PIN giáo viên Trả Bài" autocomplete="off" maxlength="80">
+              <button type="button" class="btn-pri" id="tbConnect">Kết nối</button>
+              <button type="button" id="tbOff" class="hidden">Ngắt</button></div>
+          </section>
+          <div class="grid month-grid">
             <div><label for="tCls">Lớp</label><select id="tCls"></select></div>
-            <div><label for="tFilter">Hiển thị</label><select id="tFilter"><option value="all">Tất cả học sinh</option><option value="todo">Chưa có nhận xét tổng hợp</option><option value="done">Đã có nhận xét</option></select></div>
-            <div><label for="tStuSearch">Tìm học sinh</label><input id="tStuSearch" type="search" placeholder="Gõ tên…"></div>
+            <div><label for="tFilter">Hiển thị</label><select id="tFilter"><option value="all">Tất cả học sinh</option><option value="both">Đủ hai nguồn</option><option value="only">Chỉ có Trả Bài</option><option value="missing">Chưa ghép được bài nộp</option><option value="todo">Chưa có nhận xét</option><option value="done">Đã có nhận xét</option></select></div>
+            <div><label for="tStuSearch">Tìm học sinh</label><input id="tStuSearch" type="search" placeholder="Nhập họ tên"></div>
           </div>
           <div class="prog-wrap"><div class="prog"><div id="progBar"></div></div><span class="muted" id="progTxt"></span></div>
-          <div class="tools">
-            <button class="btn-pri" onclick="draftAll()">✨ Tạo nhận xét cho các em chưa có</button>
-            <button class="btn-sky" onclick="copyAll()" id="btnCopyAll">📋 Copy tất cả (Zalo)</button>
-            <button onclick="printReports()">🖨 In / PDF cả lớp</button>
-            <button onclick="exportCSV(month.records.filter(r => r.state !== 'draft'))">⬇️ Excel</button>
-          </div>
+          <fieldset class="tools" id="monthlyActions" disabled>
+            <button class="btn-pri" onclick="draftAll()">Tạo nhận xét còn thiếu</button>
+            <button onclick="printReports()">In / PDF nhóm đã lọc</button>
+            <button onclick="exportSummary()">Excel tổng hợp</button>
+            <button onclick="copyAll()" id="btnCopyAll">Sao chép nhóm đã lọc</button>
+          </fieldset>
+          <details class="report-tip"><summary>Cách ghép và tính điểm</summary>
+            <p>Chỉ tính phiếu đã gửi hoặc đã xác nhận. Trả Bài được ghép theo họ tên có dấu và lớp trong tháng. Tỷ lệ đúng bằng tổng số từ đúng ngay lần đầu chia tổng số từ qua các lượt nộp. Bỏ qua đề thi, thưởng sao và bản gửi trùng. Điểm bài tập trên phiếu được giữ riêng.</p>
+            <p>Kiểm tra lại nhận xét đã lưu khi thay đổi dữ liệu. Chỉ dùng nút chia sẻ trên thẻ của từng em để gửi phụ huynh.</p>
+          </details>
         </div>
+
         <div id="sumList"></div>
       </div>
 
@@ -207,6 +220,6 @@
 <div id="printArea"></div>
 <div id="toast" class="hidden" role="status" aria-live="polite"></div>
 <dialog id="dlg"><div class="dlg"><h3 id="dlgT"></h3><p id="dlgM"></p><div class="acts"><button id="dlgNo">Hủy</button><button class="btn-pri" id="dlgYes">Đồng ý</button></div></div></dialog>
-<script src="/app.js?v=3"></script>
+<script src="/app.js?v=221"></script>
 </body>
 </html>
