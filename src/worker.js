@@ -3,7 +3,7 @@
  * Dữ liệu lưu trong D1 (binding DB).
  * Quy trình: Trợ giảng điểm danh + đánh giá theo ngày (nháp) -> cuối ngày "Gửi giáo viên"
  *            -> Giáo viên duyệt / xác nhận -> tổng hợp theo học sinh, theo tháng, gửi phụ huynh.
- * Học sinh: lấy từ Web Trả Bài (TRABAI_URL?api=classroom3d) + học sinh giáo viên thêm tay.
+ * Học sinh: lấy từ Web Trả Bài (POST get3DClassroomSync) + học sinh giáo viên thêm tay.
  * Bài học & điểm trả bài: lấy qua Apps Script điểm danh cũ (EDUCHECK_URL?api=attendance).
  */
 const STATUSES = ['present', 'late', 'excused', 'absent'];
@@ -78,10 +78,10 @@ function cleanRecord(r) {
 }
 
 // ---------- gọi Apps Script ----------
-async function fetchJson(url, ms = 25000) {
+async function fetchJson(url, ms = 25000, options = {}) {
   const ctl = new AbortController(), t = setTimeout(() => ctl.abort(), ms);
   try {
-    const res = await fetch(url, { redirect: 'follow', signal: ctl.signal, cf: { cacheTtl: 0 } });
+    const res = await fetch(url, { ...options, redirect: 'follow', signal: ctl.signal, cf: { cacheTtl: 0 } });
     if (!res.ok) throw new Error('mã ' + res.status);
     const text = await res.text();
     try { return JSON.parse(text); } catch (e) { throw new Error('trả về không phải dữ liệu (cần triển khai Apps Script cho "Bất kỳ ai")'); }
@@ -90,22 +90,50 @@ async function fetchJson(url, ms = 25000) {
 const withApi = (url, api) => url + (url.includes('?') ? '&' : '?') + 'api=' + api;
 
 // ---------- Học sinh: Web Trả Bài + học sinh thêm tay ----------
+// Older records use the display label as a key. Do not assign ambiguous history
+// to either student. Keep labels stable across reordering and class changes.
+function roster(rows, previous) {
+  const prior = new Map(previous.map(x=>[x.accountId,x.name]));
+  const taken = new Set(previous.map(x=>key(x.name)));
+  const counts = new Map(), seen = new Set();
+  for (const row of rows) {
+    const k = key(row?.name);
+    counts.set(k,(counts.get(k)||0)+1);
+  }
+  return rows.map(row=>{
+    const accountId = str(row?.accountId,120);
+    const name = str(row?.name,120).replace(/\s+/g,' ');
+    if (!accountId || !name || seen.has(accountId)) throw new Error('mã học sinh thiếu hoặc trùng');
+    seen.add(accountId);
+    let label = prior.get(accountId);
+    if (!label) {
+      label = name;
+      if (counts.get(key(name))>1 || taken.has(key(name))) {
+        let n=1;
+        do { label = name.slice(0,105)+' ['+(n++)+']'; } while (taken.has(key(label)));
+      }
+    }
+    taken.add(key(label));
+    return {accountId,name:label,grade:str(row.grade,60)||'Khác'};
+  });
+}
+
 async function getStudents(env, refresh) {
   let base = [], warning = '', updatedAt = 0;
-  const cached = await metaGet(env, 'students');
+  const cached = await metaGet(env, 'students-v2');
   if (cached && !refresh && now() - cached.updated_at < CACHE_MS) { base = JSON.parse(cached.v); updatedAt = cached.updated_at; }
   else {
     try {
       if (!env.TRABAI_URL) throw new Error('chưa đặt TRABAI_URL');
-      const data = await fetchJson(withApi(env.TRABAI_URL, 'classroom3d'));
-      const seen = new Set();
-      for (const s of data.students || []) {
-        const name = str(s && s.name, 120).replace(/\s+/g, ' ');
-        if (!name || seen.has(key(name))) continue;
-        seen.add(key(name)); base.push({ name, grade: str(s.grade, 60) || 'Khác' });
-      }
+      if (!env.TRABAI_PIN) throw new Error('chưa đặt secret TRABAI_PIN');
+      const data = await fetchJson(env.TRABAI_URL, 25000, {
+        method: 'POST', headers: {'Content-Type':'text/plain;charset=UTF-8'},
+        body: JSON.stringify({action:'get3DClassroomSync', pin:env.TRABAI_PIN, rosterOnly:true})
+      });
+      if (!data?.ok || !Array.isArray(data.students)) throw new Error('kiểm tra quyền và phiên bản Web Trả Bài');
+      base = roster(data.students, cached ? JSON.parse(cached.v) : []);
       if (!base.length) throw new Error('Web Trả Bài chưa có học sinh nào');
-      await metaSet(env, 'students', JSON.stringify(base)); updatedAt = now();
+      await metaSet(env, 'students-v2', JSON.stringify(base)); updatedAt = now();
     } catch (e) {
       if (cached) { base = JSON.parse(cached.v); updatedAt = cached.updated_at; warning = 'Dùng danh sách đã lưu (Web Trả Bài: ' + e.message + ')'; }
       else warning = 'Chưa lấy được học sinh từ Web Trả Bài: ' + e.message;
@@ -117,7 +145,7 @@ async function getStudents(env, refresh) {
   for (const s of base) {
     const x = ex.get(key(s.name));
     if (x && x.hidden) continue;
-    out.push({ name: s.name, grade: (x && x.grade) || s.grade, reminder: (x && x.reminder) || '', source: 'trabai' });
+    out.push({ accountId: s.accountId, name: s.name, grade: (x && x.grade) || s.grade, reminder: (x && x.reminder) || '', source: 'trabai' });
     ex.delete(key(s.name));
   }
   for (const x of ex.values()) if (x.manual && !x.hidden) out.push({ name: x.name, grade: x.grade || 'Khác', reminder: x.reminder || '', source: 'manual' });
