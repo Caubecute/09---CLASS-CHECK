@@ -73,6 +73,15 @@ function copyText(t) {
 
 // ---------------- gọi máy chủ ----------------
 let teacherPass = sessionStorage.getItem('dd_tpass') || '';
+// Hỏi mã trợ giảng một lần cho mọi yêu cầu đang chờ. Bấm Hủy thì thôi hỏi tới khi bấm Đồng bộ.
+let taPinSkipped = false;
+function askTaPin(used) {
+  if (LS.get('dd_tapin', '') !== used) return true;   // yêu cầu khác vừa nhập mã mới
+  if (taPinSkipped) return false;
+  const p = (prompt(used ? 'Mã trợ giảng chưa đúng hoặc đã đổi. Nhập lại:' : 'Nhập mã trợ giảng:') || '').trim();
+  if (!p) { taPinSkipped = true; return false; }
+  LS.set('dd_tapin', p); return true;
+}
 async function api(path, opts = {}) {
   const headers = { 'content-type': 'application/json' };
   if (teacherPass) headers['x-teacher-pass'] = teacherPass;
@@ -81,16 +90,15 @@ async function api(path, opts = {}) {
   try { res = await fetch(path, { method: opts.method || 'GET', headers, body: opts.body ? JSON.stringify(opts.body) : undefined, cache: 'no-store' }); }
   catch (e) { throw new Error('Mất kết nối mạng'); }
   const data = await res.json().catch(() => ({ ok: false, message: 'Máy chủ trả lời lạ (' + res.status + ')' }));
-  if (res.status === 401 && /trợ giảng/.test(data.message || '')) {
-    const p = prompt('Nhập mã trợ giảng:'); if (p) { LS.set('dd_tapin', p.trim()); return api(path, opts); }
-  }
-  if (res.status === 401 && /giáo viên/.test(data.message || '') && teacherPass) { teacherLogout(); toast('Mật khẩu giáo viên đã đổi – hãy đăng nhập lại.'); }
+  if (res.status === 401 && data.code === 'TA_PIN_WRONG' && askTaPin(pin)) return api(path, opts);
+  if (res.status === 401 && !data.code && /giáo viên/.test(data.message || '') && teacherPass) { teacherLogout(); toast('Mật khẩu giáo viên đã đổi – hãy đăng nhập lại.'); }
   if (!res.ok || data.ok === false) throw new Error(data.message || ('Lỗi ' + res.status));
   return data;
 }
 
 // ---------------- học sinh, cài đặt, Web Trả Bài ----------------
 let students = LS.get('dd_students', []), hiddenStudents = [];
+let setup = null;   // đã đặt mã nào chưa (chỉ giáo viên nhận được)
 let settings = LS.get('dd_settings', { slots: [], teacherName: 'Ms. Nghi', school: 'MS. NGHI ENGLISH' });
 let trabai = LS.get('dd_trabai', { lessons: [], progress: {}, reminders: {} });
 async function loadStudents(refresh) {
@@ -98,6 +106,7 @@ async function loadStudents(refresh) {
     const d = await api('/api/students' + (refresh ? '?refresh=1' : ''));
     if (d.students && d.students.length) { students = d.students; LS.set('dd_students', students); }
     hiddenStudents = d.hidden || [];
+    if (d.setup) { setup = d.setup; renderSetupNotes(); }
     if (d.settings) { settings = d.settings; LS.set('dd_settings', settings); }
     if (d.warning) toast(d.warning, 4000); else if (refresh) toast('Đã cập nhật ' + students.length + ' học sinh.');
   } catch (e) { toast('Chưa tải được danh sách học sinh: ' + e.message); }
@@ -492,6 +501,7 @@ function showTab(t) {
   scrollTo(0, 0);
 }
 function syncAll(quiet) {
+  if (!quiet) taPinSkipped = false;
   loadStudents(!quiet); loadTraBai(!quiet); flush();
   if (curTab === 'ta') loadDay($('taDate').value, 'ta'); else if (teacherPass) tSub(tSub.cur || 'day');
 }
@@ -1146,20 +1156,29 @@ async function addManualStudent() {
 // ----- cài đặt -----
 let slotDraft = [];
 function renderSettings() {
-  $('cfgTeacher').value = settings.teacherName || ''; $('cfgSchool').value = settings.school || ''; $('cfgPass').value = '';
+  $('cfgTeacher').value = settings.teacherName || ''; $('cfgSchool').value = settings.school || ''; $('cfgPass').value = $('cfgTaPin').value = $('cfgTraBaiPin').value = '';
+  renderSetupNotes(); if (!setup) loadStudents(false);
   slotDraft = (settings.slots || []).slice(); renderSlots();
   $('appPromo').classList.toggle('hidden', !!APP);
+}
+function renderSetupNotes() {
+  const s = setup || {}, put = (id, on, yes, no) => { $(id + 'Note').textContent = !setup ? '' : on ? yes : no; $(id).placeholder = on ? 'Để trống nếu giữ nguyên' : 'Chưa đặt'; };
+  put('cfgTaPin', s.taPin, '✅ Đã đặt.', '⚠️ Chưa đặt: trợ giảng chưa vào được.');
+  put('cfgTraBaiPin', s.trabaiPin, '✅ Đã đặt.', '⚠️ Chưa đặt: không lấy được học sinh mới.');
 }
 function renderSlots() { $('slotChips').innerHTML = slotDraft.map((s, i) => `<span class="slot-chip">${esc(s)}<button data-i="${i}" aria-label="Xóa">×</button></span>`).join('') || '<span class="muted">Chưa có khung giờ.</span>'; }
 $('slotChips').addEventListener('click', ev => { const b = ev.target.closest('button[data-i]'); if (b) { slotDraft.splice(+b.dataset.i, 1); renderSlots(); } });
 function addSlot() { const v = $('newSlot').value.trim(); if (!v) return; if (!slotDraft.includes(v)) slotDraft.push(v); $('newSlot').value = ''; renderSlots(); }
 async function saveSettings() {
-  const newPass = $('cfgPass').value.trim();
+  const newPass = $('cfgPass').value.trim(), taPin = $('cfgTaPin').value.trim(), trabaiPin = $('cfgTraBaiPin').value.trim();
   try {
-    const d = await api('/api/teacher/settings', { method: 'POST', body: { teacherName: $('cfgTeacher').value.trim(), school: $('cfgSchool').value.trim(), slots: slotDraft, newPass } });
+    const d = await api('/api/teacher/settings', { method: 'POST', body: { teacherName: $('cfgTeacher').value.trim(), school: $('cfgSchool').value.trim(), slots: slotDraft, newPass, taPin, trabaiPin } });
     settings = d.settings; LS.set('dd_settings', settings); buildLists();
     if (d.passChanged) { teacherPass = newPass; sessionStorage.setItem('dd_tpass', newPass); }
-    toast(d.passChanged ? 'Đã lưu cài đặt và đổi mật khẩu.' : 'Đã lưu cài đặt.'); $('cfgPass').value = '';
+    toast(d.passChanged ? 'Đã lưu cài đặt và đổi mật khẩu.' : 'Đã lưu cài đặt.'); $('cfgPass').value = $('cfgTaPin').value = $('cfgTraBaiPin').value = '';
+    if (taPin) LS.set('dd_tapin', taPin);
+    setup = d.setup || setup; renderSetupNotes();
+    if (trabaiPin) loadStudents(true);
   } catch (e) { toast(e.message); }
 }
 async function importLegacy() {
