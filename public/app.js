@@ -513,6 +513,7 @@ async function teacherLogin() {
     await api('/api/teacher/login', { method: 'POST', body: { pass: p } });
     teacherPass = p; sessionStorage.setItem('dd_tpass', p); $('tPass').value = ''; $('tLoginErr').textContent = '';
     $('tabT').textContent = '🔓 Giáo viên'; showTab('teacher');
+    loadStudents(false); loadTraBai(false);   // trước khi đăng nhập có thể chưa được phép tải
   } catch (e) { $('tLoginErr').textContent = e.message; }
 }
 function teacherLogout() {
@@ -1155,9 +1156,10 @@ async function addManualStudent() {
 
 // ----- cài đặt -----
 let slotDraft = [];
-function renderSettings() {
+async function renderSettings() {
+  if (!setup) await loadStudents(false);   // máy mới: phải có cài đặt từ máy chủ rồi mới cho sửa, để khỏi lưu đè
   $('cfgTeacher').value = settings.teacherName || ''; $('cfgSchool').value = settings.school || ''; $('cfgPass').value = $('cfgTaPin').value = $('cfgTraBaiPin').value = '';
-  renderSetupNotes(); if (!setup) loadStudents(false);
+  renderSetupNotes();
   slotDraft = (settings.slots || []).slice(); renderSlots();
   $('appPromo').classList.toggle('hidden', !!APP);
 }
@@ -1170,6 +1172,7 @@ function renderSlots() { $('slotChips').innerHTML = slotDraft.map((s, i) => `<sp
 $('slotChips').addEventListener('click', ev => { const b = ev.target.closest('button[data-i]'); if (b) { slotDraft.splice(+b.dataset.i, 1); renderSlots(); } });
 function addSlot() { const v = $('newSlot').value.trim(); if (!v) return; if (!slotDraft.includes(v)) slotDraft.push(v); $('newSlot').value = ''; renderSlots(); }
 async function saveSettings() {
+  if (!setup) { toast('Chưa tải được cài đặt từ máy chủ. Thử lại sau vài giây nhé.'); return; }
   const newPass = $('cfgPass').value.trim(), taPin = $('cfgTaPin').value.trim(), trabaiPin = $('cfgTraBaiPin').value.trim();
   try {
     const d = await api('/api/teacher/settings', { method: 'POST', body: { teacherName: $('cfgTeacher').value.trim(), school: $('cfgSchool').value.trim(), slots: slotDraft, newPass, taPin, trabaiPin } });
