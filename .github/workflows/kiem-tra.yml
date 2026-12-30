@@ -1,0 +1,26 @@
+name: Kiểm tra trước khi phát hành
+on:
+  pull_request:
+  workflow_dispatch:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Kiểm tra phiên bản và chức năng
+        run: bash .github/verify.sh --full
+      - name: Ghi nhận phiên bản đã kiểm tra
+        run: echo "Đã kiểm tra commit ${GITHUB_SHA}" >> "$GITHUB_STEP_SUMMARY"
