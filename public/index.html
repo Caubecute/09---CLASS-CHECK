@@ -21,6 +21,7 @@
 </header>
 
 <main>
+  <button id="conflicts" hidden onclick="exportConflicts()">Tải các phiếu trùng để đối chiếu</button>
   <div id="pend" class="hidden"><span id="pendTxt"></span><button onclick="flush()">Gửi lại ngay</button></div>
 
   <!-- ================= TRỢ GIẢNG ================= -->
@@ -220,6 +221,6 @@
 <div id="printArea"></div>
 <div id="toast" class="hidden" role="status" aria-live="polite"></div>
 <dialog id="dlg"><div class="dlg"><h3 id="dlgT"></h3><p id="dlgM"></p><div class="acts"><button id="dlgNo">Hủy</button><button class="btn-pri" id="dlgYes">Đồng ý</button></div></div></dialog>
-<script src="/app.js?v=221"></script>
+<script src="/app.js?v=222"></script>
 </body>
 </html>

@@ -3,6 +3,7 @@ CREATE TABLE IF NOT EXISTS records (
   id TEXT PRIMARY KEY,
   date TEXT NOT NULL,            -- yyyy-mm-dd
   student TEXT NOT NULL,
+  student_key TEXT, account_id TEXT, -- Worker tạo chỉ mục duy nhất sau khi nâng cấp bảng cũ
   grade TEXT DEFAULT '',
   ta TEXT DEFAULT '',            -- tên trợ giảng
   slot TEXT DEFAULT '',          -- giờ học

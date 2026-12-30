@@ -16,3 +16,7 @@ Môi trường dùng Node.js 24 và Python 3.12. Chạy `bash .github/verify.sh`
 2. Dùng đúng SHA đã kiểm tra trên môi trường thử. Kiểm tra luồng chính và ít nhất một trường hợp bị gián đoạn.
 3. Sau khi duyệt, phát hành cùng SHA và kiểm tra lại. Nếu có lỗi ghi dữ liệu hoặc sai kết quả, dừng ghi và giữ bản sao hiện trạng.
 4. Quay về SHA đã ghi trước đó. Chỉ khôi phục dữ liệu khi đã đối chiếu các thay đổi sau mốc sao lưu. Ghi lại kết quả xác minh.
+
+## Kiểm tra dữ liệu khi nâng cấp
+
+Sao lưu D1. Worker tự thêm hai cột cho tên chuẩn hóa và mã tài khoản cùng hai chỉ mục duy nhất theo ngày. Cập nhật cả giao diện và Worker, tránh chạy đồng thời Worker cũ. Không gộp hay xóa tự động phiếu cũ chưa có mã. Đối chiếu các phiếu cùng ngày và tên với giáo viên trước khi chỉnh lịch sử. Khi hai thiết bị cùng gửi, thiết bị nhận báo trùng có thể tải phiếu nhập tại máy để đối chiếu. Tệp này có dữ liệu học sinh, cần bảo quản như sổ điểm danh.

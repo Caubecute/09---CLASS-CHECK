@@ -201,7 +201,16 @@ async function flush() {
       if (x.ok || x.locked) { if (JSON.stringify(pending[x.id]) === sent[x.id]) delete pending[x.id]; }
       if (x.ok && recs[x.id]) recs[x.id].state = x.state;
       if (x.locked) toast(x.message);
-      if (x.duplicate) { delete pending[x.id]; delete recs[x.id]; dupReload = true; toast(x.message + ' Đã mở phiếu có sẵn.'); }
+      if (x.duplicate) {
+        if (JSON.stringify(pending[x.id]) !== sent[x.id]) return;
+        // Keep the local version available for comparison, even after reloading.
+        if (!LS.set('dd_conflict_' + x.id, pending[x.id])) {
+          flushErr = 'Không thể lưu bản xung đột. Hãy sao chép nội dung trước khi đóng trang.';
+          toast(flushErr); return;
+        }
+        delete pending[x.id]; delete recs[x.id]; dupReload = true;
+        toast(x.message + ' Đã giữ bản nhập trên máy.');
+      }
       if (!x.ok && !x.locked && !x.duplicate) flushErr = x.message;
     });
     LS.set('dd_pending_v1', pending);
@@ -215,7 +224,22 @@ setInterval(flush, 15000);
 addEventListener('online', () => { flush(); syncAll(true); });
 addEventListener('beforeunload', e => { if (Object.keys(pending).length) { e.preventDefault(); e.returnValue = ''; } });
 
+function conflictKeys() {
+  try { return Object.keys(localStorage).filter(k => k.startsWith('dd_conflict_')); }
+  catch { return []; }
+}
+function exportConflicts() {
+  const data = conflictKeys().map(k => LS.get(k, null)).filter(Boolean);
+  if (!data.length) return toast('Không có bản trùng.');
+  const name = 'DoiChieu_' + todayISO() + '.json';
+  const text = JSON.stringify(data,null,2);
+  if (APP && APP.saveFile) return APP.saveFile(name,'application/json',text);
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([text],{type:'application/json'}));
+  a.download = name; a.click(); setTimeout(()=>URL.revokeObjectURL(a.href),30000);
+}
 function updateBar() {
+  $('conflicts').hidden = !conflictKeys().length;
   const n = Object.keys(pending).length;
   $('pend').classList.toggle('hidden', !n);
   $('pendTxt').textContent = `⚠️ ${n} bản chưa lên máy chủ – đang giữ trên máy này và tự gửi lại.` + (flushErr ? ' Lý do: ' + flushErr : '');
@@ -284,7 +308,7 @@ function updateKpis() {
 function addStudent(name, grade, quiet) {
   const ex = dayRecs().find(r => norm(r.student) === norm(name));
   if (ex) { openIds.add(ex.id); rerenderCard(ex.id); scrollToCard(ex.id); return; }
-  const r = { id: newId(), date: $('taDate').value, student: name, grade, ta: $('taName').value.trim(), slot: $('taSlot').value.trim(), status: 'present', att: null, hw: null, hw_status: '', lesson: '', note: '', todo: '', trabai: '', teacher_note: '', state: 'draft', created: Date.now() };
+  const r = { id: newId(), date: $('taDate').value, student: name, accountId: stuOf(name)?.accountId || '', grade, ta: $('taName').value.trim(), slot: $('taSlot').value.trim(), status: 'present', att: null, hw: null, hw_status: '', lesson: '', note: '', todo: '', trabai: '', teacher_note: '', state: 'draft', created: Date.now() };
   recs[r.id] = r; queueSave(r);
   if (!quiet) { renderDay(); toast('✅ ' + name + ' có mặt'); }
   return r;

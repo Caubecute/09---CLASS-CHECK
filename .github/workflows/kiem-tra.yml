@@ -20,6 +20,15 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
+      - name: Chuẩn bị kiểm thử
+        run: |
+          python3 -m pip install playwright==1.56.0
+          python3 -m playwright install --with-deps chromium
+          bin=$(python3 -c 'from playwright.sync_api import sync_playwright; print(sync_playwright().start().chromium.executable_path)')
+          mkdir -p "$RUNNER_TEMP/browser"
+          ln -s "$bin" "$RUNNER_TEMP/browser/chromium"
+          echo "$RUNNER_TEMP/browser" >> "$GITHUB_PATH"
+          echo "CHROMIUM_PATH=$bin" >> "$GITHUB_ENV"
       - name: Kiểm tra phiên bản và chức năng
         run: bash .github/verify.sh --full
       - name: Ghi nhận phiên bản đã kiểm tra

@@ -39,7 +39,18 @@ function ensureSchema(env) {
     const add = [];
     if (!have.has('hw_status')) add.push(env.DB.prepare("ALTER TABLE records ADD COLUMN hw_status TEXT DEFAULT ''"));
     if (!have.has('trabai')) add.push(env.DB.prepare("ALTER TABLE records ADD COLUMN trabai TEXT DEFAULT ''"));
-    if (add.length) await env.DB.batch(add);
+    if (!have.has('student_key')) add.push(env.DB.prepare('ALTER TABLE records ADD COLUMN student_key TEXT'));
+    if (!have.has('account_id')) add.push(env.DB.prepare('ALTER TABLE records ADD COLUMN account_id TEXT'));
+    if (add.length) try { await env.DB.batch(add); } catch (err) {
+      // A second Worker may have migrated the same database while this one started.
+      const cols = (await env.DB.prepare('PRAGMA table_info(records)').all()).results;
+      if (!['hw_status','trabai','student_key','account_id'].every(k => cols.some(c => c.name === k))) throw err;
+    }
+    // Legacy rows remain intact (NULL keys). saveRecords also checks their labels.
+    await env.DB.batch([
+      env.DB.prepare('CREATE UNIQUE INDEX IF NOT EXISTS idx_day_label ON records(date, student_key)'),
+      env.DB.prepare('CREATE UNIQUE INDEX IF NOT EXISTS idx_day_account ON records(date, account_id)')
+    ]);
   })().catch(e => { schemaReady = null; throw e; });
   return schemaReady;
 }
@@ -131,8 +142,12 @@ async function getStudents(env, refresh) {
         body: JSON.stringify({action:'get3DClassroomSync', pin:env.TRABAI_PIN, rosterOnly:true})
       });
       if (!data?.ok || !Array.isArray(data.students)) throw new Error('kiểm tra quyền và phiên bản Web Trả Bài');
-      base = roster(data.students, cached ? JSON.parse(cached.v) : []);
+      const previous = cached ? JSON.parse(cached.v) : [];
+      base = roster(data.students, previous);
       if (!base.length) throw new Error('Web Trả Bài chưa có học sinh nào');
+      // Reserve labels when a student leaves, including across later roster refreshes.
+      const active = new Set(base.map(x => x.accountId));
+      for (const x of previous) if (!active.has(x.accountId)) base.push({...x,inactive:true});
       await metaSet(env, 'students-v2', JSON.stringify(base)); updatedAt = now();
     } catch (e) {
       if (cached) { base = JSON.parse(cached.v); updatedAt = cached.updated_at; warning = 'Dùng danh sách đã lưu (Web Trả Bài: ' + e.message + ')'; }
@@ -143,6 +158,7 @@ async function getStudents(env, refresh) {
   const ex = new Map(extra.map(x => [x.k, x]));
   const out = [];
   for (const s of base) {
+    if (s.inactive) continue;
     const x = ex.get(key(s.name));
     if (x && x.hidden) continue;
     out.push({ accountId: s.accountId, name: s.name, grade: (x && x.grade) || s.grade, reminder: (x && x.reminder) || '', source: 'trabai' });
@@ -185,28 +201,79 @@ async function getTraBai(env, refresh) {
 }
 
 // ---------- Lưu bản ghi (cả loạt) ----------
+async function rosterKeys(env) {
+  const cached = await metaGet(env, 'students-v2');
+  return new Map((cached ? JSON.parse(cached.v) : []).map(s => [key(s.name), s.accountId]));
+}
+
 async function saveRecords(env, list, teacher) {
-  const results = [], stmts = [];
-  for (const raw of (Array.isArray(list) ? list : []).slice(0, 200)) {
-    const r = cleanRecord(raw || {});
-    if (!r.id || !isDate(r.date) || !r.student) { results.push({ id: r.id, ok: false, message: 'Thiếu ngày hoặc tên học sinh' }); continue; }
-    const old = await env.DB.prepare('SELECT state, teacher_note FROM records WHERE id = ?').bind(r.id).first();
-    if (old && old.state === 'final' && !teacher) { results.push({ id: r.id, ok: false, locked: true, message: r.student + ': giáo viên đã xác nhận, trợ giảng không sửa được nữa.' }); continue; }
-    // Một học sinh chỉ có 1 bản điểm danh mỗi ngày
-    const { results: same } = await env.DB.prepare('SELECT id, student FROM records WHERE date = ? AND id != ?').bind(r.date, r.id).all();
-    const dup = same.find(x => key(x.student) === key(r.student));
-    if (dup) { results.push({ id: r.id, ok: false, duplicate: true, existingId: dup.id, message: r.student + ' đã có điểm danh ngày này rồi.' }); continue; }
-    const state = teacher && raw.state && ['draft', 'sent', 'final'].includes(raw.state) ? raw.state : (old ? old.state : 'draft');
-    const tNote = teacher ? r.teacher_note : (old ? old.teacher_note : '');
-    stmts.push(env.DB.prepare(`INSERT INTO records (id, date, student, grade, ta, slot, status, att, hw, hw_status, lesson, note, todo, trabai, teacher_note, state, updated_at)
-      VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
-      ON CONFLICT(id) DO UPDATE SET date=excluded.date, student=excluded.student, grade=excluded.grade, ta=excluded.ta, slot=excluded.slot,
-        status=excluded.status, att=excluded.att, hw=excluded.hw, hw_status=excluded.hw_status, lesson=excluded.lesson, note=excluded.note, todo=excluded.todo,
-        trabai=excluded.trabai, teacher_note=excluded.teacher_note, state=excluded.state, updated_at=excluded.updated_at`)
-      .bind(r.id, r.date, r.student, r.grade, r.ta, r.slot, r.status, r.att, r.hw, r.hw_status, r.lesson, r.note, r.todo, r.trabai, tNote, state, now()));
-    results.push({ id: r.id, ok: true, state });
+  const rows = (Array.isArray(list) ? list : []).slice(0, 200);
+  const accounts = await rosterKeys(env);
+  const results = [], stmts = [], writes = [], ids = new Set(), days = new Map();
+  const existing = new Map();
+  for (let i=0; i<rows.length; i+=80) {
+    const batch = rows.slice(i,i+80).map(x => str(x?.id,80));
+    const query = 'SELECT id,date,student,account_id,state,teacher_note FROM records WHERE id IN ('+batch.map(()=>'?').join(',')+')';
+    for (const old of (await env.DB.prepare(query).bind(...batch).all()).results) existing.set(old.id,old);
   }
-  if (stmts.length) await env.DB.batch(stmts);
+  for (const raw of rows) {
+    const r = cleanRecord(raw || {}), id = r.id, label = key(r.student);
+    const reject = message => results.push({id,ok:false,message});
+    if (!id || !isDate(r.date) || !label) { reject('Thiếu mã, ngày hoặc tên học sinh'); continue; }
+    if (ids.has(id)) { results.push({id,ok:false,duplicate:true,message:'Mã bản ghi lặp trong cùng lượt gửi.'}); continue; }
+    const old = existing.get(id);
+    if (old?.state === 'final' && !teacher) {
+      results.push({id,ok:false,locked:true,message:r.student+' đã được giáo viên xác nhận.'}); continue;
+    }
+    const account = old?.account_id || accounts.get(label) || null;
+    const claimed = str(raw.accountId || raw.account_id,120);
+    if ((claimed && account !== claimed) || (old && (old.date !== r.date || key(old.student) !== label))) {
+      reject('Thông tin học sinh hoặc ngày đã đổi. Hãy kiểm tra lại danh sách.'); continue;
+    }
+    if (!days.has(r.date)) {
+      const query = 'SELECT id,student,account_id FROM records WHERE date = ?';
+      days.set(r.date,(await env.DB.prepare(query).bind(r.date).all()).results);
+    }
+    const day = days.get(r.date);
+    const dup = day.find(x => x.id !== id && (key(x.student) === label || (account && x.account_id === account)));
+    if (dup) {
+      results.push({id,ok:false,duplicate:true,existingId:dup.id,message:r.student+' đã có điểm danh ngày này.'}); continue;
+    }
+    const state = teacher && ['draft','sent','final'].includes(raw.state) ? raw.state : (old?.state || 'draft');
+    const tNote = teacher ? r.teacher_note : (old?.teacher_note || '');
+    // The unique indexes make the decision atomic across devices. A failed insert
+    // leaves other valid students in this batch unaffected.
+    const values = [r.grade,r.ta,r.slot,r.status,r.att,r.hw,r.hw_status,r.lesson,r.note,r.todo,
+      r.trabai,tNote,state,now(),label,account];
+    if (old) {
+      // Never recreate a deleted record or roll back a concurrent teacher confirmation.
+      stmts.push(env.DB.prepare(`UPDATE records SET grade=?, ta=?, slot=?, status=?, att=?, hw=?, hw_status=?,
+        lesson=?, note=?, todo=?, trabai=?, teacher_note=?, state=?, updated_at=?, student_key=?, account_id=?
+        WHERE id=? AND date=? AND student=? AND state IS ? AND teacher_note IS ?`)
+        .bind(...values,id,r.date,old.student,old.state,old.teacher_note));
+    } else {
+      stmts.push(env.DB.prepare(`INSERT INTO records (id,date,student,grade,ta,slot,status,att,hw,hw_status,lesson,
+        note,todo,trabai,teacher_note,state,updated_at,student_key,account_id)
+        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT DO NOTHING`)
+        .bind(id,r.date,r.student,...values));
+    }
+    day.push({id,student:r.student,account_id:account});
+    ids.add(id);
+    const receipt = {id,ok:true,state};
+    writes.push({receipt,r,account});
+    results.push(receipt);
+  }
+  if (stmts.length) {
+    const saved = await env.DB.batch(stmts);
+    for (const [i,{receipt,r,account}] of writes.entries()) {
+      if (saved[i].meta.changes > 0) continue;
+      const match = await env.DB.prepare('SELECT id FROM records WHERE date=? AND (student_key=? OR account_id=?)').bind(r.date,key(r.student),account).first();
+      receipt.ok = false;
+      if (match && match.id !== r.id) {
+        Object.assign(receipt,{duplicate:true,existingId:match.id,message:r.student+' đã được điểm danh trên thiết bị khác.'});
+      } else receipt.message = 'Phiếu đã thay đổi. Hãy tải lại và kiểm tra.';
+    }
+  }
   return results;
 }
 
@@ -217,23 +284,27 @@ async function importLegacy(env) {
   if (!env.EDUCHECK_URL) throw new Error('Chưa đặt EDUCHECK_URL');
   const data = await fetchJson(withApi(env.EDUCHECK_URL, 'attendance'), 28000);
   const logs = data.publicLogs || [];
+  const accounts = await rosterKeys(env);
   const { results: have } = await env.DB.prepare('SELECT id, date, student FROM records').all();
   const ids = new Set(have.map(x => x.id)), dayKey = new Set(have.map(x => x.date + '|' + key(x.student)));
-  const stmts = []; let skipped = 0;
+  const stmts = [];
   for (const l of logs) {
     const id = 'gs_' + str(l.id, 70), date = str(l.date, 10), student = str(l.student, 120).replace(/\s+/g, ' ');
-    if (!isDate(date) || !student || ids.has(id) || dayKey.has(date + '|' + key(student))) { skipped++; continue; }
+    if (!isDate(date) || !student || ids.has(id) || dayKey.has(date + '|' + key(student))) continue;
     ids.add(id); dayKey.add(date + '|' + key(student));
     const status = LEGACY_STATUS[key(l.attendanceStatus)] || 'present';
     const state = l.submitted === '0' ? 'draft' : l.submitted === '1' ? 'sent' : 'final';
     const absent = status === 'excused' || status === 'absent';
-    stmts.push(env.DB.prepare(`INSERT OR IGNORE INTO records (id, date, student, grade, ta, slot, status, att, hw, hw_status, lesson, note, todo, trabai, teacher_note, state, updated_at)
-      VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).bind(id, date, student, str(l.studentGroup, 60), str(l.assistant, 80), str(l.timeSlot, 80), status,
+    stmts.push(env.DB.prepare(`INSERT OR IGNORE INTO records (id, date, student, grade, ta, slot, status, att, hw, hw_status, lesson, note, todo, trabai, teacher_note, state, updated_at, student_key, account_id)
+      VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).bind(id, date, student, str(l.studentGroup, 60), str(l.assistant, 80), str(l.timeSlot, 80), status,
       absent || l.evaluated === '0' ? null : score(l.attendanceScore), absent || l.evaluated === '0' ? null : score(l.homeworkScore), LEGACY_HW[key(l.homeworkStatus)] || '',
-      str(l.lesson, 300), str(l.taNote), str(l.dando), str(l.trabaiResult, 600), str(l.teacherEval), state, now()));
+      str(l.lesson, 300), str(l.taNote), str(l.dando), str(l.trabaiResult, 600), str(l.teacherEval), state, now(), key(student), accounts.get(key(student)) || null));
   }
-  for (let i = 0; i < stmts.length; i += 80) await env.DB.batch(stmts.slice(i, i + 80));
-  return { imported: stmts.length, skipped, total: logs.length };
+  let imported = 0;
+  for (let i = 0; i < stmts.length; i += 80) {
+    for (const result of await env.DB.batch(stmts.slice(i, i + 80))) imported += result.meta.changes;
+  }
+  return { imported, skipped: logs.length - imported, total: logs.length };
 }
 
 // ---------- Router ----------
