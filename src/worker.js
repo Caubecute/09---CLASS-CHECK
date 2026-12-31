@@ -29,6 +29,7 @@ function ensureSchema(env) {
     await env.DB.batch([
       env.DB.prepare(`CREATE TABLE IF NOT EXISTS records (id TEXT PRIMARY KEY, date TEXT NOT NULL, student TEXT NOT NULL, grade TEXT DEFAULT '', ta TEXT DEFAULT '', slot TEXT DEFAULT '',
         status TEXT DEFAULT 'present', att INTEGER, hw INTEGER, lesson TEXT DEFAULT '', note TEXT DEFAULT '', todo TEXT DEFAULT '', teacher_note TEXT DEFAULT '', state TEXT DEFAULT 'draft', updated_at INTEGER)`),
+      env.DB.prepare('CREATE TABLE IF NOT EXISTS duplicate_archive (event TEXT PRIMARY KEY, date TEXT, kept TEXT, original TEXT NOT NULL, reason TEXT, archived_at INTEGER, valid INTEGER NOT NULL CHECK(valid=1))'),
       env.DB.prepare('CREATE INDEX IF NOT EXISTS idx_rec_date ON records(date)'),
       env.DB.prepare('CREATE TABLE IF NOT EXISTS month_evals (month TEXT NOT NULL, student TEXT NOT NULL, text TEXT DEFAULT \'\', updated_at INTEGER, PRIMARY KEY (month, student))'),
       env.DB.prepare('CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT, updated_at INTEGER)'),
@@ -307,6 +308,41 @@ async function importLegacy(env) {
   return { imported, skipped: logs.length - imported, total: logs.length };
 }
 
+function samePupil(a,b) {
+  if(a.account_id && b.account_id)return a.account_id===b.account_id;
+  return key(a.student)===key(b.student);
+}
+async function reviewDuplicates(env,month) {
+  if(!isMonth(month))throw Error('Chọn tháng cần rà soát');
+  const {results}=await env.DB.prepare('SELECT * FROM records WHERE date LIKE ? ORDER BY date,updated_at').bind(month+'-%').all();
+  const days=new Map(),pairs=[];
+  for(const r of results){
+    const day=days.get(r.date)||[];
+    for(const x of day)if(samePupil(x,r))pairs.push([x,r]);
+    day.push(r);days.set(r.date,day);
+  }
+  const history=(await env.DB.prepare('SELECT * FROM duplicate_archive WHERE date LIKE ? ORDER BY archived_at DESC').bind(month+'-%').all()).results;
+  return {pairs,history};
+}
+async function archiveDuplicate(env,body){
+  const {keep,remove}=body,reason=str(body.reason,400);
+  if(!keep||!remove||!reason||keep.id===remove.id)throw Error('Chọn hai phiếu và ghi lý do');
+  const db=env.DB;
+  const get=id=>db.prepare('SELECT * FROM records WHERE id=?').bind(id).first();
+  const a=await get(keep.id),b=await get(remove.id);
+  if(!a||!b||a.date!==b.date||!samePupil(a,b)||[a,b].some((row,i)=>Object.keys(row).some(k=>row[k]!==[keep,remove][i][k])))
+    throw Error('Phiếu đã thay đổi hoặc không cùng học sinh. Hãy rà soát lại.');
+  const event=crypto.randomUUID(),at=Date.now();
+  // Bind every displayed field. Fail the batch if either record changed after review.
+  const unchanged=row=>'EXISTS(SELECT 1 FROM records WHERE '+Object.keys(row).map(k=>'"'+k.replace(/"/g,'""')+'" IS ?').join(' AND ')+')';
+  await db.batch([
+    db.prepare('INSERT INTO duplicate_archive(event,date,kept,original,reason,archived_at,valid) VALUES(?,?,?,?,?,?,'+unchanged(a)+' AND '+unchanged(b)+')')
+      .bind(event,a.date,a.id,JSON.stringify(b),reason,at,...Object.values(a),...Object.values(b)),
+    db.prepare('DELETE FROM records WHERE id=? AND EXISTS(SELECT 1 FROM duplicate_archive WHERE event=?)').bind(b.id,event)
+  ]);
+  return event;
+}
+
 // ---------- Router ----------
 async function api(req, env, url) {
   await ensureSchema(env);
@@ -351,6 +387,12 @@ async function api(req, env, url) {
     return json({ ok: true, count: r.meta.changes });
   }
 
+  if(path==='/api/teacher/duplicates'){
+    try {
+      if(method==='GET')return json({ok:true,...await reviewDuplicates(env,url.searchParams.get('month'))});
+      if(method==='POST')return json({ok:true,event:await archiveDuplicate(env,body)});
+    } catch(e){return fail('Không thể đối chiếu. Kiểm tra hai phiếu, lý do và tải lại danh sách.',409)}
+  }
   // ----- Giáo viên -----
   if (path === '/api/teacher/month' && method === 'GET') {
     const month = url.searchParams.get('month');

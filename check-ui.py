@@ -22,8 +22,8 @@ def route(r):
     r.fulfill(json=dict(ok=True,students=[student],records=records,lessons=[],progress={},reminders={}))
 
 with sync_playwright() as pw:
-    browser = pw.chromium.launch(executable_path=os.getenv("CHROMIUM_PATH"))
-    page = browser.new_page(service_workers="block")
+    browser = getattr(pw,os.getenv("BROWSER","chromium")).launch(executable_path=os.getenv("CHROMIUM_PATH") if os.getenv("BROWSER","chromium")=="chromium" else None)
+    page = browser.new_page(viewport={"width":int(os.getenv("WIDTH","390")),"height":844},service_workers="block")
     page.set_default_timeout(8000)
     page.route("**/*", route)
     page.goto("http://localhost/")

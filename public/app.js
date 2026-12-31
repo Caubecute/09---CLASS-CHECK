@@ -530,6 +530,7 @@ async function teacherLogin() {
   } catch (e) { $('tLoginErr').textContent = e.message; }
 }
 function teacherLogout() {
+  $('duplicates').replaceChildren();
   monthRequest++; month={m:'',records:[],evals:{},loaded:false};
   Object.values(evTimers).forEach(clearTimeout);
   Family.clear(); $('jBody').innerHTML=''; $('tDayList').innerHTML='';
@@ -558,6 +559,46 @@ function renderTeacherKpi() {
   const sent = c('sent');
   $('btnConfirmDay').textContent = sent ? `✅ Xác nhận ${sent} buổi đã gửi` : '✅ Không có buổi chờ xác nhận';
   $('btnConfirmDay').disabled = !sent;
+}
+async function reviewDuplicates(){
+  const box=$('duplicates'),month=$('tDate').value.slice(0,7);
+  box.textContent='Đang đối chiếu…';
+  try{
+    const data=await api('/api/teacher/duplicates?month='+month);
+    if(!teacherPass||month!==$('tDate').value.slice(0,7))return;
+    box.textContent=month+' · '+data.pairs.length+' cặp cần kiểm tra. Hãy xác nhận đúng người trước khi lưu trữ.';
+    const describe=r=>[r.date,r.student,r.grade,r.slot,r.ta,r.id,STATUS[r.status],r.state,r.note,r.teacher_note].filter(Boolean).join(' · ');
+    for(const pair of data.pairs){
+      const group=document.createElement('fieldset');
+      for(const [i,r] of pair.entries()){
+        const p=document.createElement('p'),btn=document.createElement('button');
+        p.textContent=describe(r);
+        const details=document.createElement('details'),title=document.createElement('summary'),pre=document.createElement('pre');
+        title.textContent='Xem đủ dữ liệu';pre.style.whiteSpace='pre-wrap';pre.textContent=JSON.stringify(r,null,2);
+        details.append(title,pre);
+        btn.textContent='Giữ phiếu này và lưu trữ phiếu còn lại';
+        btn.onclick=async()=>{
+          const other=pair[1-i];
+          if(!teacherPass||Object.keys(pending).length)return toast('Hãy lưu các thay đổi và đăng nhập giáo viên.');
+          const reason=prompt('Lý do đưa phiếu '+other.id+' ra khỏi báo cáo tháng');
+          if(!reason?.trim()||!await ask('Xác nhận lưu trữ','Giữ '+describe(r)+'\nLưu trữ '+describe(other),'Lưu trữ',true))return;
+          btn.disabled=true;
+          try{
+            await api('/api/teacher/duplicates',{method:'POST',body:{keep:r,remove:other,reason}});
+            await loadDay($('tDate').value,'teacher');await reviewDuplicates();
+          }catch(e){toast(e.message);btn.disabled=false}
+        };
+        group.append(p,details,btn);
+      }
+      box.append(group);
+    }
+    for(const x of data.history){
+      const section=document.createElement('details'),title=document.createElement('summary'),pre=document.createElement('pre');
+      title.textContent='Đã lưu trữ · '+new Date(x.archived_at).toLocaleString('vi-VN')+' · giữ '+x.kept+' · '+x.reason;
+      pre.style.whiteSpace='pre-wrap';pre.textContent=JSON.stringify(JSON.parse(x.original),null,2);
+      section.append(title,pre);box.append(section);
+    }
+  }catch(e){box.textContent=e.message}
 }
 function renderTeacherDay() {
   const list = Object.values(recs).sort(byGrade);
@@ -1211,6 +1252,7 @@ window.appOnline = () => { flush(); syncAll(true); };
   $('taName').addEventListener('change', onTaName);
   $('taSlot').addEventListener('change', onSlotChange);
   $('taDate').addEventListener('change', onTaDate);
+  $('tDate').addEventListener('change', ()=>$('duplicates').replaceChildren());
   $('tDate').addEventListener('change', () => loadDay($('tDate').value, 'teacher'));
   $('tMonthSel').addEventListener('change', loadMonth);
   ['tFilter', 'tCls'].forEach(id => $(id).addEventListener('change', renderMonth));

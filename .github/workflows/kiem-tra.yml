@@ -3,7 +3,7 @@ on:
   pull_request:
   workflow_dispatch:
   push:
-    branches: [main]
+    branches: [main, codex/kiem-soat-phat-hanh]
 permissions:
   contents: read
 jobs:
@@ -33,3 +33,26 @@ jobs:
         run: bash .github/verify.sh --full
       - name: Ghi nhận phiên bản đã kiểm tra
         run: echo "Đã kiểm tra commit ${GITHUB_SHA}" >> "$GITHUB_STEP_SUMMARY"
+
+  browser:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        engine: [chromium, firefox, webkit]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Kiểm tra trình duyệt ở chiều rộng 390 và 1440 px
+        env:
+          BROWSER: ${{ matrix.engine }}
+        run: |
+          python3 -m pip install playwright==1.56.0
+          python3 -m playwright install --with-deps "$BROWSER"
+          WIDTH=390 python3 check-ui.py
+          WIDTH=1440 python3 check-ui.py

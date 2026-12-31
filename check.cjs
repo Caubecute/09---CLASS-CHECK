@@ -42,7 +42,7 @@ const DB={
 };
 (async()=>{
  const logs=[1,2].map(id=>({id,student:'From sheet',date:'2026-02-02'}));
- const api=Function('fetch',src+';return {ensureSchema,saveRecords,importLegacy}')(async()=>Response.json({publicLogs:logs}));
+ const api=Function('fetch',src+';return {ensureSchema,saveRecords,importLegacy,reviewDuplicates,archiveDuplicate,api}')(async()=>Response.json({publicLogs:logs}));
  const env={DB,EDUCHECK_URL:'https://example.invalid/'};
  const one={id:'r1',student:'Demo',date:'2026-02-01'};
  const save=(rows,teacher=false)=>api.saveRecords(env,rows,teacher);
@@ -73,5 +73,19 @@ const DB={
  assert.ok((await save([{...one,id:'new',student:'New',accountId:'a'}]))[0].duplicate);
  assert.equal((await api.importLegacy(env)).imported,1);
  assert.equal((await api.importLegacy(env)).imported,0);
+ const url=new URL('https://test.invalid/api/teacher/duplicates?month=2026-02');
+ env.TEACHER_PASS='test';
+ assert.equal((await api.api(new Request(url),env,url)).status,401);
+ const review=()=>api.reviewDuplicates(env,'2026-02');
+ const [keep,remove]=(await review()).pairs[0];
+ await assert.rejects(api.archiveDuplicate(env,{keep,remove:{...remove,note:'outdated'},reason:'sample'}));
+ assert.equal((await review()).pairs.length,1);
+ await api.archiveDuplicate(env,{keep,remove,reason:'same attendance'});
+ const done=await review();
+ assert.equal(done.pairs.length,0);
+ assert.deepEqual(JSON.parse(done.history[0].original),{...remove});
+ assert.equal(done.history[0].kept,keep.id);
+ await assert.rejects(api.archiveDuplicate(env,{keep,remove,reason:'again'}));
+ console.log('PASS teacher-only archive, original preserved, stale comparison rejected');
  console.log('PASS migration, legacy duplicates, import, homonyms, account, edit, lock and 10 concurrent batches');
 })();
