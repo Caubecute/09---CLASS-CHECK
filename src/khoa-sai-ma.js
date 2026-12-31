@@ -21,7 +21,7 @@ async function mark(key, text) {
 export async function biKhoa(db, req, key, wrong) {
   const now = Date.now(), net = await mark(key, network(req.headers.get('cf-connecting-ip') || ''));
   const count = 'SELECT COUNT(*) AS n FROM sai_ma WHERE mang=?1 AND luc>?2';
-  if (!wrong) return await db.prepare(count).bind(net, now - MS).first('n') >= MAX;
+  if (!wrong) return (await db.prepare(count).bind(net, now - MS).first()).n >= MAX;
   // Đếm và ghi trong cùng một giao dịch, nên gửi nhiều mã cùng lúc cũng không lọt quá giới hạn.
   const [, before] = await db.batch([
     db.prepare('DELETE FROM sai_ma WHERE luc<=?').bind(now - MS),
