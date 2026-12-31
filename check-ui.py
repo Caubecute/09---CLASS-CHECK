@@ -103,6 +103,10 @@ def check_day_and_attention(browser):
     page.click('#attnList [data-attn]'); page.wait_for_function('window.copied')
     text=page.evaluate('window.copied')
     assert 'đã nghỉ 2 buổi gần đây (T6, 25/12; T2, 28/12)' in text, text
+    # Một trợ giảng dạy nhiều giờ trong ngày: dòng tóm tắt xuống dòng, không đẩy trang tràn ngang
+    page.evaluate("""()=>{for(let i=0;i<8;i++)recs['s'+i]={...Object.values(recs)[0],id:'s'+i,date:$('tDate').value,student:'Em '+i,ta:'Nguyễn Thị Duyên',slot:'0'+i+':00 - 0'+(i+1)+':30',state:'sent'};renderTeacherKpi()}""")
+    assert page.locator('#taSummary .pill').count()
+    assert page.evaluate('document.documentElement.scrollWidth<=innerWidth')
     page.evaluate('teacherLogout()'); assert page.locator('#attnCard').is_hidden()
     assert not errors, errors
     page.close(); print('PASS date reset, slow day ignored, needs-attention message',flush=True)
