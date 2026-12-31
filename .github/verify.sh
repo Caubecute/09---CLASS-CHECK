@@ -6,6 +6,9 @@ git rev-parse --verify HEAD
 test -s RELEASE.md
 node --check src/worker.js
 node check.cjs
+if [[ "${1:-}" == --full ]]; then
+  node --test test/*.test.mjs
+fi
 node --check public/app.js
 if [[ "${1:-}" == --full ]]; then
   python3 check-ui.py

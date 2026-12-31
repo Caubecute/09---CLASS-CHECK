@@ -3,7 +3,7 @@
  * Dữ liệu lưu trong D1 (binding DB).
  * Quy trình: Trợ giảng điểm danh + đánh giá theo ngày (nháp) -> cuối ngày "Gửi giáo viên"
  *            -> Giáo viên duyệt / xác nhận -> tổng hợp theo học sinh, theo tháng, gửi phụ huynh.
- * Học sinh: lấy từ Web Trả Bài (POST get3DClassroomSync) + học sinh giáo viên thêm tay.
+ * Học sinh: lấy từ Web Trả Bài (POST get3DClassroomSync kèm PIN giáo viên của Web Trả Bài) + học sinh giáo viên thêm tay.
  * Bài học & điểm trả bài: lấy qua Apps Script điểm danh cũ (EDUCHECK_URL?api=attendance).
  */
 const STATUSES = ['present', 'late', 'excused', 'absent'];
@@ -74,11 +74,15 @@ function safeEqual(a, b) {
   for (let i = 0; i < Math.max(a.length, b.length); i++) d |= (a.charCodeAt(i) || 0) ^ (b.charCodeAt(i) || 0);
   return d === 0;
 }
-async function teacherPass(env) {
-  const row = await metaGet(env, 'teacher_pass');
-  return row && row.v ? row.v : String(env.TEACHER_PASS || '130213');
+// Kho mã này công khai nên không có mật khẩu mặc định. Mật khẩu mặc định trước đây coi như chưa đặt.
+const LEAKED_PASS = '130213';
+// Mã đặt trong tab Cài đặt (bảng meta) được ưu tiên hơn secret trên Cloudflare.
+async function secrets(env) {
+  const { results } = await env.DB.prepare("SELECT k, v FROM meta WHERE k IN ('teacher_pass', 'ta_pin', 'trabai_pin')").all();
+  const saved = Object.fromEntries(results.map(r => [r.k, r.v]));
+  const pick = (...list) => list.map(v => String(v || '').trim()).find(v => v && v !== LEAKED_PASS) || '';
+  return { teacher: pick(saved.teacher_pass, env.TEACHER_PASS), ta: pick(saved.ta_pin, env.TA_PIN), trabai: String(saved.trabai_pin || env.TRABAI_PIN || '').trim() };
 }
-function taAllowed(req, env, teacher) { return teacher || !env.TA_PIN || safeEqual(req.headers.get('x-ta-pin'), env.TA_PIN); }
 
 function cleanRecord(r) {
   return {
@@ -90,10 +94,10 @@ function cleanRecord(r) {
 }
 
 // ---------- gọi Apps Script ----------
-async function fetchJson(url, ms = 25000, options = {}) {
+async function fetchJson(url, ms = 25000, body) {
   const ctl = new AbortController(), t = setTimeout(() => ctl.abort(), ms);
   try {
-    const res = await fetch(url, { ...options, redirect: 'follow', signal: ctl.signal, cf: { cacheTtl: 0 } });
+    const res = await fetch(url, { redirect: 'follow', signal: ctl.signal, cf: { cacheTtl: 0 }, ...(body ? { method: 'POST', headers: { 'content-type': 'text/plain;charset=utf-8' }, body: JSON.stringify(body) } : {}) });
     if (!res.ok) throw new Error('mã ' + res.status);
     const text = await res.text();
     try { return JSON.parse(text); } catch (e) { throw new Error('trả về không phải dữ liệu (cần triển khai Apps Script cho "Bất kỳ ai")'); }
@@ -115,6 +119,9 @@ function roster(rows, previous) {
   return rows.map(row=>{
     const accountId = str(row?.accountId,120);
     const name = str(row?.name,120).replace(/\s+/g,' ');
+    // Older roster exports lack account IDs. Only unambiguous names may be used.
+    if (!accountId && name && counts.get(key(name))===1 && !previous.some(x=>x.accountId && key(x.name)===key(name)))
+      return {name,grade:str(row.grade,60)||'Khác'};
     if (!accountId || !name || seen.has(accountId)) throw new Error('mã học sinh thiếu hoặc trùng');
     seen.add(accountId);
     let label = prior.get(accountId);
@@ -130,25 +137,23 @@ function roster(rows, previous) {
   });
 }
 
-async function getStudents(env, refresh) {
+async function getStudents(env, refresh, pin=env.TRABAI_PIN) {
   let base = [], warning = '', updatedAt = 0;
   const cached = await metaGet(env, 'students-v2');
   if (cached && !refresh && now() - cached.updated_at < CACHE_MS) { base = JSON.parse(cached.v); updatedAt = cached.updated_at; }
   else {
     try {
       if (!env.TRABAI_URL) throw new Error('chưa đặt TRABAI_URL');
-      if (!env.TRABAI_PIN) throw new Error('chưa đặt secret TRABAI_PIN');
-      const data = await fetchJson(env.TRABAI_URL, 25000, {
-        method: 'POST', headers: {'Content-Type':'text/plain;charset=UTF-8'},
-        body: JSON.stringify({action:'get3DClassroomSync', pin:env.TRABAI_PIN, rosterOnly:true})
-      });
-      if (!data?.ok || !Array.isArray(data.students)) throw new Error('kiểm tra quyền và phiên bản Web Trả Bài');
+      if (!pin) throw new Error('giáo viên chưa nhập PIN Web Trả Bài trong tab Cài đặt');
+      const data = await fetchJson(env.TRABAI_URL, 25000, { action: 'get3DClassroomSync', pin, rosterOnly: true });
+      if (data.ok === false) throw new Error(data.error || 'bị từ chối');
+      if (!Array.isArray(data.students)) throw new Error('Thiếu danh sách học sinh');
       const previous = cached ? JSON.parse(cached.v) : [];
       base = roster(data.students, previous);
       if (!base.length) throw new Error('Web Trả Bài chưa có học sinh nào');
       // Reserve labels when a student leaves, including across later roster refreshes.
       const active = new Set(base.map(x => x.accountId));
-      for (const x of previous) if (!active.has(x.accountId)) base.push({...x,inactive:true});
+      for (const x of previous) if (x.accountId && !active.has(x.accountId)) base.push({...x,inactive:true});
       await metaSet(env, 'students-v2', JSON.stringify(base)); updatedAt = now();
     } catch (e) {
       if (cached) { base = JSON.parse(cached.v); updatedAt = cached.updated_at; warning = 'Dùng danh sách đã lưu (Web Trả Bài: ' + e.message + ')'; }
@@ -349,20 +354,24 @@ async function api(req, env, url) {
   const path = url.pathname.replace(/\/+$/, '');
   const method = req.method;
   const body = method === 'POST' ? await req.json().catch(() => ({})) : {};
-  const pass = await teacherPass(env);
-  const teacher = safeEqual(req.headers.get('x-teacher-pass'), pass);
-
   if (path === '/api/ping') return json({ ok: true, t: now() });
-  if (path === '/api/students' && method === 'GET') {
-    const [st, settings] = await Promise.all([getStudents(env, url.searchParams.get('refresh') === '1'), getSettings(env)]);
-    return json({ ok: true, ...st, settings });
+  const codes = await secrets(env);
+  const teacher = !!codes.teacher && safeEqual(req.headers.get('x-teacher-pass'), codes.teacher);
+
+  if (path === '/api/teacher/login' && method === 'POST') {
+    if (!codes.teacher) return fail('Chưa đặt mật khẩu giáo viên. Vào Cloudflare → Worker diemdanh → Settings → Variables and Secrets, thêm Secret tên TEACHER_PASS (không dùng lại mật khẩu mặc định cũ).', 401);
+    return safeEqual(body.pass, codes.teacher) ? json({ ok: true }) : fail('Sai mật khẩu giáo viên', 401);
   }
-  if (path === '/api/trabai' && method === 'GET') return json({ ok: true, ...(await getTraBai(env, url.searchParams.get('refresh') === '1')) });
-  if (path === '/api/teacher/login' && method === 'POST')
-    return safeEqual(body.pass, pass) ? json({ ok: true }) : fail('Sai mật khẩu giáo viên', 401);
 
   if (path.startsWith('/api/teacher/') && !teacher) return fail('Cần đăng nhập giáo viên', 401);
-  if (!taAllowed(req, env, teacher)) return fail('Sai mã trợ giảng', 401);
+  if (!teacher && !codes.ta) return fail('Chưa có mã trợ giảng. Giáo viên đặt mã trong tab Giáo viên → Cài đặt.', 401, { code: 'TA_PIN_UNSET' });
+  if (!teacher && !safeEqual(req.headers.get('x-ta-pin'), codes.ta)) return fail('Sai mã trợ giảng', 401, { code: 'TA_PIN_WRONG' });
+
+  if (path === '/api/students' && method === 'GET') {
+    const [st, settings] = await Promise.all([getStudents(env, url.searchParams.get('refresh') === '1', codes.trabai), getSettings(env)]);
+    return json({ ok: true, ...st, settings, ...(teacher ? { setup: { taPin: !!codes.ta, trabaiPin: !!codes.trabai } } : {}) });
+  }
+  if (path === '/api/trabai' && method === 'GET') return json({ ok: true, ...(await getTraBai(env, url.searchParams.get('refresh') === '1')) });
 
   // Trợ giảng: các bản ghi của 1 ngày
   if (path === '/api/day' && method === 'GET') {
@@ -440,15 +449,19 @@ async function api(req, env, url) {
     return json({ ok: true });
   }
   if (path === '/api/teacher/settings' && method === 'POST') {
+    const newPass = str(body.newPass, 60), taPin = str(body.taPin, 60), trabaiPin = str(body.trabaiPin, 60);
+    for (const [v, name] of [[newPass, 'Mật khẩu mới'], [taPin, 'Mã trợ giảng']]) {
+      if (v && v.length < 4) return fail(name + ' cần ít nhất 4 ký tự');
+      if (v === LEAKED_PASS) return fail(name + ' này từng bị lộ công khai, hãy chọn mã khác');
+    }
     const cur = await getSettings(env);
     const slots = Array.isArray(body.slots) ? body.slots.map(s => str(s, 60)).filter(Boolean).slice(0, 30) : cur.slots;
     const next = { slots, teacherName: body.teacherName != null ? str(body.teacherName, 80) : cur.teacherName, school: body.school != null ? str(body.school, 80) : cur.school };
     await metaSet(env, 'settings', JSON.stringify(next));
-    if (body.newPass != null && str(body.newPass, 60)) {
-      if (str(body.newPass, 60).length < 4) return fail('Mật khẩu mới cần ít nhất 4 ký tự');
-      await metaSet(env, 'teacher_pass', str(body.newPass, 60));
-    }
-    return json({ ok: true, settings: next, passChanged: !!str(body.newPass, 60) });
+    if (newPass) await metaSet(env, 'teacher_pass', newPass);
+    if (taPin) await metaSet(env, 'ta_pin', taPin);
+    if (trabaiPin) await metaSet(env, 'trabai_pin', trabaiPin);
+    return json({ ok: true, settings: next, passChanged: !!newPass, setup: { taPin: !!(taPin || codes.ta), trabaiPin: !!(trabaiPin || codes.trabai) } });
   }
   if (path === '/api/teacher/import-legacy' && method === 'POST') return json({ ok: true, ...(await importLegacy(env)) });
   return fail('Không có chức năng này', 404);

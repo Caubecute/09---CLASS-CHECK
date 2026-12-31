@@ -29,6 +29,8 @@ jobs:
           ln -s "$bin" "$RUNNER_TEMP/browser/chromium"
           echo "$RUNNER_TEMP/browser" >> "$GITHUB_PATH"
           echo "CHROMIUM_PATH=$bin" >> "$GITHUB_ENV"
+      - name: Cài Wrangler để chạy Worker cục bộ
+        run: npm install --no-save --no-audit --no-fund wrangler@4.177.0
       - name: Kiểm tra phiên bản và chức năng
         run: bash .github/verify.sh --full
       - name: Ghi nhận phiên bản đã kiểm tra

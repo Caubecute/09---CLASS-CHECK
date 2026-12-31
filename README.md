@@ -12,12 +12,12 @@ Web + app Android điểm danh và đánh giá học sinh. Chạy trên **Cloudf
 2. Cuối buổi mở từng phiếu để **chấm điểm** (bấm số 1–10), chọn nhanh nhận xét mẫu, **⚡ lấy điểm Web Trả Bài**,
    ghi nhận xét và dặn dò (có nút 🎤 nói bằng tiếng Anh/Việt). Mọi thứ **tự lưu**; mất mạng thì giữ trên máy và tự gửi lại.
 3. Hết ngày bấm **📨 Gửi giáo viên**. Trợ giảng vẫn sửa được cho tới khi giáo viên xác nhận.
-4. **Giáo viên** (mật khẩu mặc định `130213`):
+4. **Giáo viên** (đăng nhập bằng mật khẩu riêng, xem phần Mật khẩu):
    - **Duyệt**: xem từng ngày, thống kê theo trợ giảng, sửa, ghi chú, **Xác nhận** (khóa lại).
    - **Nhật ký**: cả tháng, tìm / lọc theo lớp, trạng thái, xác nhận hàng loạt, xuất Excel.
    - **Báo cáo**: tổng hợp theo học sinh theo tháng, ✨ tạo nhận xét tự động, gửi Zalo, in / PDF, Excel.
    - **Học sinh**: thêm học sinh chưa có trên Web Trả Bài, sửa lớp, ghi lưu ý cho trợ giảng, ẩn học sinh nghỉ.
-   - **Cài đặt**: tên giáo viên / trung tâm trên phiếu, khung giờ gợi ý, đổi mật khẩu, nhập dữ liệu từ bản Apps Script cũ.
+   - **Cài đặt**: tên giáo viên / trung tâm trên phiếu, khung giờ gợi ý, đổi mật khẩu, mã trợ giảng, PIN Web Trả Bài, nhập dữ liệu từ bản Apps Script cũ.
 
 Không có phần lương / học phí.
 
@@ -38,7 +38,7 @@ android/            app Android (WebView, bắt buộc có Internet)
 
 | Biến (wrangler.toml) | Dùng để |
 |---|---|
-| `TRABAI_URL` | Web Trả Bài `?api=classroom3d` → danh sách học sinh |
+| `TRABAI_URL` | Web Trả Bài (POST `get3DClassroomSync` kèm PIN giáo viên) → danh sách học sinh |
 | `EDUCHECK_URL` | Apps Script Điểm Danh cũ `?api=attendance` → bài học, điểm trả bài, từ sai; nhập dữ liệu cũ |
 
 Hai link Apps Script phải được triển khai cho **"Bất kỳ ai" (Anyone)**. Dữ liệu được nhớ 10 phút; bấm **⟳ Đồng bộ** để lấy mới.
@@ -48,8 +48,15 @@ Hai link Apps Script phải được triển khai cho **"Bất kỳ ai" (Anyone)
 Sửa file trên GitHub (nhánh `main`) → Cloudflare tự build và cập nhật sau khoảng 1 phút.
 Nếu Cloudflare báo lỗi *build token*: vào Worker **diemdanh → Settings → Build → API token**, tạo token mới rồi **Retry build**.
 
-Mật khẩu giáo viên đổi ngay trong tab **Cài đặt**. (Hoặc đặt secret `TEACHER_PASS` trên Cloudflare.)
-Mã trợ giảng (tuỳ chọn): secret `TA_PIN`.
+Kiểm tra phần máy chủ: `npm install && npm test` (chạy tại máy, không đụng dữ liệu thật).
+
+## Mật khẩu
+
+Kho mã này công khai nên không có mật khẩu mặc định. Mật khẩu cũ `130213` không còn dùng được.
+
+1. **Mật khẩu giáo viên (bắt buộc):** Cloudflare → Worker **diemdanh → Settings → Variables and Secrets → Add**, tên `TEACHER_PASS`, loại Secret. Sau đó đổi được trong tab **Cài đặt**; mật khẩu đặt ở đó được ưu tiên.
+2. **Mã trợ giảng (bắt buộc):** Giáo viên → **Cài đặt → Mã kết nối**. Trợ giảng nhập một lần trên mỗi máy.
+3. **PIN Web Trả Bài:** cũng ở **Mã kết nối**, để lấy học sinh mới. Đổi PIN bên Web Trả Bài thì nhập lại ở đây.
 
 ## App Android
 
