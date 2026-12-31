@@ -8,7 +8,7 @@ permissions:
   contents: read
 jobs:
   verify:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
@@ -22,7 +22,7 @@ jobs:
           python-version: '3.12'
       - name: Chuẩn bị kiểm thử
         run: |
-          python3 -m pip install playwright==1.56.0
+          python3 -m pip install playwright==1.62.0
           python3 -m playwright install --with-deps chromium
           bin=$(python3 -c 'from playwright.sync_api import sync_playwright; print(sync_playwright().start().chromium.executable_path)')
           mkdir -p "$RUNNER_TEMP/browser"
@@ -37,7 +37,7 @@ jobs:
         run: echo "Đã kiểm tra commit ${GITHUB_SHA}" >> "$GITHUB_STEP_SUMMARY"
 
   browser:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
     strategy:
       fail-fast: false
@@ -54,7 +54,7 @@ jobs:
         env:
           BROWSER: ${{ matrix.engine }}
         run: |
-          python3 -m pip install playwright==1.56.0
+          python3 -m pip install playwright==1.62.0
           python3 -m playwright install --with-deps "$BROWSER"
           WIDTH=390 python3 check-ui.py
           WIDTH=1440 python3 check-ui.py
