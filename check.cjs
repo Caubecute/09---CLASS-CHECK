@@ -7,7 +7,7 @@ const fetch=async(url,opts)=>{
   return Response.json({ok:true,students:rows});
 };
 const db={prepare:()=>({bind(k,v){this.v=v;return this},first:()=>cached,run(){cached={v:this.v,updated_at:Date.now()}},all:()=>({results:[]})})};
-const src=require('fs').readFileSync('src/worker.js','utf8').split('export default')[0];
+const src=(require('fs').readFileSync('src/khoa-sai-ma.js','utf8').replace(/^export /gm,'')+require('fs').readFileSync('src/worker.js','utf8').split('export default')[0].replace(/^import .*khoa-sai-ma\.js.*$/m,''));
 const get=Function('fetch',src+';return getStudents')(fetch);
 const env={DB:db,TRABAI_URL:'https://example.invalid/',TRABAI_PIN:'demo'};
 (async()=>{
