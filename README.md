@@ -14,6 +14,7 @@ Web + app Android điểm danh và đánh giá học sinh. Chạy trên **Cloudf
 3. Hết ngày bấm **📨 Gửi giáo viên**. Trợ giảng vẫn sửa được cho tới khi giáo viên xác nhận.
 4. **Giáo viên** (đăng nhập bằng mật khẩu riêng, xem phần Mật khẩu):
    - **Duyệt**: xem từng ngày, thống kê theo trợ giảng, sửa, ghi chú, **Xác nhận** (khóa lại).
+     Đầu trang có **🔔 em cần chú ý**: nghỉ hoặc không làm bài 2 buổi liền, điểm bài tập tụt, thái độ thấp, hay đi trễ, lâu không có phiếu. Bấm **📋 Chép tin** để lấy sẵn tin nhắn cho phụ huynh; trang không tự gửi.
    - **Nhật ký**: cả tháng, tìm / lọc theo lớp, trạng thái, xác nhận hàng loạt, xuất Excel.
    - **Báo cáo**: tổng hợp theo học sinh theo tháng, ✨ tạo nhận xét tự động, gửi Zalo, in / PDF, Excel.
    - **Học sinh**: thêm học sinh chưa có trên Web Trả Bài, sửa lớp, ghi lưu ý cho trợ giảng, ẩn học sinh nghỉ.

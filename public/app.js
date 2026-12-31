@@ -173,15 +173,19 @@ let loadedDate = '', curTab = 'ta';
 const openIds = new Set();
 const dayRecs = () => Object.values(recs).filter(r => r.date === $('taDate').value).sort((a, b) => (a.created || 0) - (b.created || 0) || a.student.localeCompare(b.student, 'vi'));
 
+let dayRequest = 0;
 async function loadDay(date, target) {
+  const request = ++dayRequest;   // bấm đổi ngày nhanh: bỏ câu trả lời của ngày cũ
   setSync('Đang tải ngày ' + vnDate(date) + '…', 'warn');
   try {
     const d = await api('/api/day?date=' + date);
+    if (request !== dayRequest) return;
     recs = {};
     d.records.forEach((r, i) => { r.created = i; recs[r.id] = r; });
     Object.values(pending).forEach(p => { if (p.date === date && !(recs[p.id] && recs[p.id].state === 'final' && !teacherPass)) recs[p.id] = Object.assign({}, recs[p.id], p); });
     setSync(Object.keys(pending).length ? 'Còn bản chưa lưu' : 'Đã đồng bộ', Object.keys(pending).length ? 'warn' : '');
   } catch (e) {
+    if (request !== dayRequest) return;
     setSync('Không tải được – đang dùng dữ liệu trên máy', 'err');
     recs = {}; Object.values(pending).forEach(p => { if (p.date === date) recs[p.id] = p; });
   }
@@ -363,7 +367,7 @@ function cardHTML(r, teacher) {
       ${rem ? `<div class="remind">📌 <b>Lưu ý của giáo viên:</b> ${esc(rem)}</div>` : ''}
       <div class="sec"><span class="lbl">Đi học</span><div class="sbtn">${Object.keys(STATUS).map(k => `<button data-act="status" data-v="${k}" class="${r.status === k ? 'on' : ''} ${k === 'late' ? 'warn' : k !== 'present' ? 'bad' : ''}" ${dis}>${STATUS_ICON[k]}</button>`).join('')}</div></div>
       <div class="sec g2">
-        <div><label>Giờ học</label><input data-f="slot" list="slotList" value="${esc(r.slot)}" ${dis}></div>
+        <div><label>Giờ học</label><input data-f="slot" aria-label="Giờ học" list="slotList" value="${esc(r.slot)}" ${dis}></div>
         <div><label>Bài học</label><input data-f="lesson" list="${gradeKey(r.grade)}" value="${esc(r.lesson)}" placeholder="Chọn hoặc gõ tên bài" ${dis}></div>
       </div>
       <div class="${absent ? 'hidden' : ''}">
@@ -377,7 +381,7 @@ function cardHTML(r, teacher) {
           <div class="note-box">${mic('note')}<textarea data-f="note" rows="3" ${dis} placeholder="Hôm nay con…">${esc(r.note)}</textarea></div></div>
         <div class="sec"><label>Dặn dò – con cần học gì</label><div class="note-box">${mic('todo')}<textarea data-f="todo" rows="2" ${dis} placeholder="VD: Học lại 10 từ sai, làm bài trang 15…">${esc(r.todo)}</textarea></div></div>
       </div>
-      ${teacher ? `<div class="sec"><label>Ghi chú của giáo viên</label><div class="note-box">${mic('teacher_note')}<textarea data-f="teacher_note" rows="2">${esc(r.teacher_note)}</textarea></div></div>`
+      ${teacher ? `<div class="sec"><label>Ghi chú của giáo viên</label><div class="note-box">${mic('teacher_note')}<textarea data-f="teacher_note" aria-label="Ghi chú của giáo viên" rows="2">${esc(r.teacher_note)}</textarea></div></div>`
         : (r.teacher_note ? `<div class="tnote">👩‍🏫 <b>Giáo viên:</b> ${esc(r.teacher_note)}</div>` : '')}
       <div class="stu-ft"><span class="muted">${lock ? '🔒 Giáo viên đã xác nhận – không sửa được.' : 'Tự lưu khi nhập.'}</span>
         ${(teacher || r.state === 'draft') ? '<button class="btn-sm btn-del" data-act="del">🗑 Xóa</button>' : ''}</div>` : ''}
@@ -544,7 +548,7 @@ function teacherLogout() {
   $('duplicates').replaceChildren();
   monthRequest++; month={m:'',records:[],evals:{},loaded:false};
   Object.values(evTimers).forEach(clearTimeout);
-  Family.clear(); $('jBody').innerHTML=''; $('tDayList').innerHTML='';
+  Family.clear(); $('jBody').innerHTML=''; $('tDayList').innerHTML=''; attention=[]; $('attnList').innerHTML=''; $('attnCard').hidden=true;
   teacherPass = ''; sessionStorage.removeItem('dd_tpass'); $('tabT').textContent = '🔒 Giáo viên'; $('tLogin').classList.remove('hidden'); $('tArea').classList.add('hidden'); }
 const SUBS = { day: 'tDay', journal: 'tJournal', month: 'tMonth', students: 'tStudents', settings: 'tSettings' };
 function tSub(s) {
@@ -552,13 +556,32 @@ function tSub(s) {
   tSub.cur = s;
   Object.entries(SUBS).forEach(([k, id]) => $(id).classList.toggle('hidden', k !== s));
   [...$('tSubs').children].forEach(b => b.classList.toggle('on', b.dataset.s === s));
-  if (s === 'day') loadDay($('tDate').value, 'teacher');
+  if (s === 'day') { loadDay($('tDate').value, 'teacher'); loadAttention(); }
   else if (s === 'journal') loadJournal();
   else if (s === 'month') loadMonth();
   else if (s === 'students') { renderStudentAdmin(); loadStudents(false); }
   else if (s === 'settings') renderSettings();
 }
 $('tSubs').addEventListener('click', ev => { const b = ev.target.closest('button'); if (b) tSub(b.dataset.s); });
+// ----- học sinh cần chú ý -----
+let attention = [];
+const attnMessage = x => {
+  const r = x.reasons[0], ngay = (r.dates || []).map(shortDate).join('; ');
+  const y = { 'vang': `đã nghỉ ${r.n} buổi gần đây (${ngay})`, 'khong-lam-bai': `chưa làm bài tập ${r.n} buổi gần đây (${ngay})`, 'diem-giam': `gần đây làm bài tập chưa tốt bằng trước (điểm trung bình từ ${r.from} còn ${r.to})`,
+    'thai-do': 'gần đây chưa tập trung trong giờ học', 'di-tre': `đi học trễ ${r.n} buổi gần đây`, 'lau-khong-gap': `chưa đến lớp từ ngày ${vnDate(r.since)}` }[r.kind];
+  return `Chào anh/chị, em ${x.student} (${x.grade}) ${y}. Anh/chị cho ${settings.teacherName} biết tình hình của em để cùng hỗ trợ em nhé. Cảm ơn anh/chị.\n${settings.school}`;
+};
+async function loadAttention() {
+  try { attention = (await api('/api/teacher/attention')).list || []; } catch (e) { attention = []; }
+  $('attnCard').hidden = !attention.length || !teacherPass;
+  $('attnTitle').textContent = `🔔 ${attention.length} em cần chú ý`;
+  $('attnList').innerHTML = attention.map((x, i) => `<div class="stu-row" style="grid-template-columns:1fr auto"><div class="nm"><b>${esc(x.student)}</b> <span class="muted">${esc(x.grade)}</span>
+      ${x.reasons.map(r => `<div>• ${esc(r.text)}</div>`).join('')}</div><button class="btn-sm" data-attn="${i}" aria-label="Chép tin nhắn cho phụ huynh em ${esc(x.student)}">📋 Chép tin</button></div>`).join('');
+}
+$('attnList').addEventListener('click', async ev => {
+  const b = ev.target.closest('[data-attn]'); if (!b) return;
+  try { await copyText(attnMessage(attention[+b.dataset.attn])); toast('Đã chép tin nhắn. Dán vào Zalo rồi đọc lại trước khi gửi.', 3500); } catch (e) { toast('Không chép được: ' + e.message); }
+});
 function tShiftDay(n) { $('tDate').value = addDays($('tDate').value || todayISO(), n); loadDay($('tDate').value, 'teacher'); }
 function renderTeacherKpi() {
   const list = Object.values(recs), c = s => list.filter(r => r.state === s).length;
@@ -1183,7 +1206,7 @@ function renderStudentAdmin() {
   $('sList').innerHTML = list.map(s => `<div class="stu-row" data-name="${esc(s.name)}" data-manual="${s.source === 'manual' ? 1 : 0}">
       <div class="nm"><b>${esc(s.name)}</b><span class="muted">${s.source === 'manual' ? '✍️ Thêm tay' : '🔗 Web Trả Bài'}</span>
         <input data-sf="reminder" value="${esc(s.reminder || trabai.reminders[norm(s.name)] || '')}" placeholder="Lưu ý cho trợ giảng…" style="margin-top:6px"></div>
-      <div><input data-sf="grade" list="gradeList" value="${esc(s.grade)}"><button class="btn-sm btn-ghost" data-sact="hide" style="width:100%;margin-top:6px" title="Ẩn khỏi danh sách điểm danh">🙈 Ẩn</button></div>
+      <div><input data-sf="grade" aria-label="Lớp của ${esc(s.name)}" list="gradeList" value="${esc(s.grade)}"><button class="btn-sm btn-ghost" data-sact="hide" style="width:100%;margin-top:6px" title="Ẩn khỏi danh sách điểm danh">🙈 Ẩn</button></div>
     </div>`).join('') || '<div class="empty">Không có học sinh.</div>';
   $('sHidden').innerHTML = hiddenStudents.length ? `<details class="tl" style="margin-top:12px"><summary>Học sinh đã ẩn (${hiddenStudents.length})</summary>${hiddenStudents.map(s => `<div class="tl-row inline" style="justify-content:space-between"><span>${esc(s.name)} <span class="muted">${esc(s.grade)}</span></span><button class="btn-sm" data-unhide="${esc(s.name)}">Hiện lại</button></div>`).join('')}</details>` : '';
 }
@@ -1273,6 +1296,8 @@ window.appOnline = () => { flush(); syncAll(true); };
   $('taName').value = LS.get('dd_ta', ''); $('taSlot').value = LS.get('dd_slot', '');
   $('taName').addEventListener('change', onTaName);
   $('taSlot').addEventListener('change', onSlotChange);
+  // Xóa trống ô ngày hoặc tháng thì quay về hôm nay, để phiếu không bị ghi thiếu ngày.
+  [['taDate', 10], ['tDate', 10], ['tMonthSel', 7], ['jMonth', 7]].forEach(([id, n]) => $(id).addEventListener('change', () => { if (!$(id).value) $(id).value = todayISO().slice(0, n); }));
   $('taDate').addEventListener('change', onTaDate);
   $('tDate').addEventListener('change', ()=>$('duplicates').replaceChildren());
   $('tDate').addEventListener('change', () => loadDay($('tDate').value, 'teacher'));
