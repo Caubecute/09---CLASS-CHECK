@@ -38,8 +38,8 @@ android/            app Android (WebView, bắt buộc có Internet)
 
 | Biến (wrangler.toml) | Dùng để |
 |---|---|
-| `TRABAI_URL` | Web Trả Bài (POST `get3DClassroomSync` kèm PIN giáo viên) → danh sách học sinh |
-| `EDUCHECK_URL` | Apps Script Điểm Danh cũ `?api=attendance` → bài học, điểm trả bài, từ sai; nhập dữ liệu cũ |
+| `TRABAI_URL` | Web Trả Bài (POST `get3DClassroomSync` và `getDiemDanh` kèm PIN giáo viên) → danh sách học sinh, bài học, điểm, từ sai |
+| `EDUCHECK_URL` | Apps Script Điểm Danh cũ, chỉ để nhập dữ liệu cũ một lần. Nhập xong thì tắt link đó và bỏ dòng này |
 
 Hai link Apps Script phải được triển khai cho **"Bất kỳ ai" (Anyone)**. Dữ liệu được nhớ 10 phút; bấm **⟳ Đồng bộ** để lấy mới.
 
