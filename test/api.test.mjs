@@ -4,6 +4,8 @@ import assert from 'node:assert/strict';
 import http from 'node:http';
 import { createTestHarness } from 'wrangler';
 
+import { canChuY } from '../src/can-chu-y.js';
+
 const PASS = 'mat-khau-gv', TA = 'ma-tro-giang', TB = 'pin-tra-bai';
 let roster, seen, scores;
 const trabai = http.createServer(async (req, res) => {
@@ -114,4 +116,46 @@ test('gõ sai 8 mã khác nhau thì mạng đó bị khóa, dò qua đường n�
 
 test('máy trợ giảng còn nhớ mật khẩu giáo viên cũ vẫn làm việc bình thường', async () => {
   for (let i = 0; i < 20; i++) assert.equal((await s.api('/api/day?date=2026-12-30', { ta: TA, pass: 'mat-khau-cu', ip: '7.7.7.7' })).ok, true);
+});
+
+// ---------- Học sinh cần chú ý ----------
+const buoi = (student, date, x = {}) => ({ student, date, grade: 'Lớp 8', status: 'present', att: 8, hw: 8, hw_status: 'done', ...x });
+const d = n => new Date(Date.UTC(2026, 11, 31) - n * 864e5).toISOString().slice(0, 10);
+const chuY = (rows, opt = {}) => canChuY(rows, { today: d(0), ...opt }).map(x => [x.student, ...x.reasons.map(r => r.kind)]);
+
+test('nghỉ liên tiếp từ 2 buổi thì báo, đã đi học lại thì thôi', () => {
+  const vang = { status: 'absent', att: null, hw: null };
+  assert.deepEqual(chuY([buoi('An', d(9)), buoi('An', d(6), vang), buoi('An', d(3), vang)]), [['An', 'vang']]);
+  assert.deepEqual(chuY([buoi('An', d(9), vang), buoi('An', d(6), vang), buoi('An', d(3))]), []);
+  assert.deepEqual(chuY([buoi('An', d(3), vang)]), []);
+  const [x] = canChuY([buoi('An', d(6), vang), buoi('An', d(3), { ...vang, status: 'excused' })], { today: d(0) });
+  assert.equal(x.reasons[0].n, 2); assert.deepEqual(x.reasons[0].dates, [d(6), d(3)]); assert.equal(x.reasons[0].khongPhep, 1);
+});
+test('không làm bài 2 buổi liền, điểm bài tập tụt, thái độ thấp, đi trễ nhiều', () => {
+  assert.deepEqual(chuY([buoi('An', d(6), { hw_status: 'none', hw: 7 }), buoi('An', d(3), { hw_status: 'none', hw: 7 })]), [['An', 'khong-lam-bai']]);
+  assert.deepEqual(chuY([9, 9, 9, 6, 6, 6].map((hw, i) => buoi('An', d(20 - i * 3), { hw }))), [['An', 'diem-giam']]);
+  assert.deepEqual(chuY([9, 9, 9, 8, 8, 8].map((hw, i) => buoi('An', d(20 - i * 3), { hw }))), []);
+  assert.deepEqual(chuY([4, 5, 5].map((att, i) => buoi('An', d(9 - i * 3), { att }))), [['An', 'thai-do']]);
+  assert.deepEqual(chuY([0, 1, 2].map(i => buoi('An', d(9 - i * 3), { status: 'late' }))), [['An', 'di-tre']]);
+});
+test('số lẻ viết kiểu Việt Nam', () => {
+  assert.equal(canChuY([9, 9, 8, 6, 6, 5].map((hw, i) => buoi('An', d(20 - i * 3), { hw })), { today: d(0) })[0].reasons[0].text, 'Điểm bài tập giảm từ 8,7 còn 5,7');
+});
+test('lâu không có phiếu nào trong khi lớp vẫn học thì báo; em nặng xếp trước', () => {
+  const rows = [buoi('An', d(30)), buoi('An', d(27)), ...[20, 13, 6, 2].map(n => buoi('Bình', d(n))), buoi('Chi', d(6), { status: 'absent' }), buoi('Chi', d(4), { status: 'absent' }), buoi('Chi', d(2), { status: 'absent' })];
+  assert.deepEqual(chuY(rows), [['Chi', 'vang'], ['An', 'lau-khong-gap']]);
+  assert.deepEqual(chuY(rows, { hidden: ['an'] }), [['Chi', 'vang']]);
+});
+test('hai em trùng tên không bị gộp; dữ liệu trống không lỗi', () => {
+  const v = { status: 'absent' };
+  assert.deepEqual(chuY([buoi('An', d(6), { ...v, account_id: 'a' }), buoi('An', d(3), { ...v, account_id: 'b' })]), []);
+  assert.deepEqual(chuY([]), []);
+});
+test('chỉ giáo viên xem được danh sách cần chú ý', async () => {
+  const hom = new Date(Date.now() + 7 * 36e5), ngay = n => new Date(hom - n * 864e5).toISOString().slice(0, 10);
+  const recs = [5, 3].map((n, i) => ({ id: 'cy' + i, date: ngay(n), student: 'Em Vắng', grade: 'Lớp 8', status: 'absent' }));
+  assert.equal((await s.api('/api/records', { method: 'POST', pass: PASS, body: { records: recs } })).results.every(x => x.ok), true);
+  assert.equal((await s.api('/api/teacher/attention', { ta: TA })).status, 401);
+  const r = await s.api('/api/teacher/attention', { pass: PASS });
+  assert.equal(r.ok, true); assert.deepEqual(r.list.filter(x => x.student === 'Em Vắng').map(x => x.reasons.map(y => y.kind)), [['vang']]);
 });

@@ -66,6 +66,47 @@ def check_teacher_review(browser):
     print('PASS',engine,'09 teacher review UI, cancel, confirm with reason and view archive',flush=True)
     p.close()
 
+def check_day_and_attention(browser):
+    """Clearing the date returns to today; a slow old day never replaces the new one; the needs-attention list copies a message."""
+    page=browser.new_page(viewport=dict(width=int(os.getenv("WIDTH","390")),height=844),service_workers='block')
+    page.set_default_timeout(8000)
+    errors=[]; asked=[]; slow=[]
+    page.on('pageerror',lambda e:errors.append(str(e)))
+    item=dict(student='An <b>x</b>',grade='Lớp 8',last='2026-12-28',reasons=[dict(kind='vang',text='Nghỉ 2 buổi liền',n=2,khongPhep=1,dates=['2026-12-25','2026-12-28'])])
+    def api(r):
+        u=urlparse(r.request.url)
+        if u.hostname!='localhost': return r.abort()
+        if u.path in ('/','/app.js','/style.css'): return r.fulfill(path='public/'+(u.path[1:] or 'index.html'))
+        if u.path=='/api/teacher/attention': return r.fulfill(json=dict(ok=True,list=[item]))
+        if u.path=='/api/day':
+            date=u.query.split('=')[1]; asked.append(date)
+            if date=='2026-01-01': slow.append(r); return
+            return r.fulfill(json=dict(ok=True,records=[dict(id='new',date=date,student='Ngày mới',state='draft',status='present')]))
+        r.fulfill(json=dict(ok=True,students=[student],records=[],lessons=[],progress={},reminders={}))
+    page.route('**/*',api)
+    page.add_init_script("sessionStorage.setItem('dd_tpass','fixture');document.execCommand=()=>{window.copied=document.activeElement.value;return true}")
+    page.goto('http://localhost/'); page.wait_for_function('loadedDate')
+    today=page.evaluate('todayISO()')
+    page.locator('#taDate').fill(''); page.locator('#taDate').dispatch_event('change')
+    assert page.locator('#taDate').input_value()==today
+    assert '' not in asked and 'undefined' not in page.inner_text('body')
+    page.locator('#taDate').fill('2026-01-01'); page.locator('#taDate').fill('2026-01-02')
+    page.wait_for_function("dayRecs().length===1")
+    slow[0].fulfill(json=dict(ok=True,records=[dict(id='old',date='2026-01-01',student='Ngày cũ',state='draft',status='present')]))
+    page.wait_for_timeout(300)
+    assert page.evaluate("Object.keys(recs).join()")=='new'
+    page.click('#tabT'); page.wait_for_selector('#attnCard')
+    assert page.inner_text('#attnTitle')=='🔔 1 em cần chú ý'
+    page.click('#attnCard summary'); page.wait_for_selector('#attnList [data-attn]')
+    assert page.locator('#attnList b b').count()==0
+    page.evaluate("Object.defineProperty(window,'isSecureContext',{value:false})")
+    page.click('#attnList [data-attn]'); page.wait_for_function('window.copied')
+    text=page.evaluate('window.copied')
+    assert 'đã nghỉ 2 buổi gần đây (T6, 25/12; T2, 28/12)' in text, text
+    page.evaluate('teacherLogout()'); assert page.locator('#attnCard').is_hidden()
+    assert not errors, errors
+    page.close(); print('PASS date reset, slow day ignored, needs-attention message',flush=True)
+
 with sync_playwright() as pw:
     browser = getattr(pw,os.getenv("BROWSER","chromium")).launch(executable_path=os.getenv("CHROMIUM_PATH") if os.getenv("BROWSER","chromium")=="chromium" else None)
     page = browser.new_page(viewport={"width":int(os.getenv("WIDTH","390")),"height":844},service_workers="block")
@@ -85,5 +126,6 @@ with sync_playwright() as pw:
         page.click("#conflicts")
     assert json.loads(event.value.path().read_text()) == posted
     check_teacher_review(browser)
+    check_day_and_attention(browser)
     browser.close()
     print("PASS duplicate reload, local note recovery and account ID")

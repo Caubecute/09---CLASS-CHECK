@@ -94,9 +94,11 @@
 
       <!-- Duyệt theo ngày -->
       <div id="tDay">
+        <details class="card" id="attnCard" hidden><summary><b id="attnTitle"></b></summary><div id="attnList"></div>
+          <p class="muted" style="margin:8px 0 0">Tính từ phiếu 60 ngày gần đây. Đọc lại tin nhắn trước khi gửi cho phụ huynh.</p></details>
         <div class="card">
           <div class="card-h"><h3>Buổi học ngày</h3>
-            <div class="inline"><button class="btn-sm" onclick="tShiftDay(-1)">◀</button><input id="tDate" type="date" style="width:auto"><button class="btn-sm" onclick="tShiftDay(1)">▶</button></div></div>
+            <div class="inline"><button class="btn-sm" onclick="tShiftDay(-1)" aria-label="Ngày trước">◀</button><input id="tDate" type="date" style="width:auto" aria-label="Ngày cần duyệt"><button class="btn-sm" onclick="tShiftDay(1)" aria-label="Ngày sau">▶</button></div></div>
           <div class="kpis" id="tDayKpi"></div>
           <div class="ta-sum" id="taSummary"></div>
           <div class="tools" style="margin-top:12px">

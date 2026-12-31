@@ -6,6 +6,7 @@
  * Học sinh: lấy từ Web Trả Bài (POST get3DClassroomSync kèm PIN giáo viên của Web Trả Bài) + học sinh giáo viên thêm tay.
  * Bài học & điểm trả bài: Web Trả Bài (POST getDiemDanh kèm PIN đó).
  */
+import { canChuY } from './can-chu-y.js';
 import { BANG_SAI_MA, BAO_KHOA, biKhoa } from './khoa-sai-ma.js';
 
 const STATUSES = ['present', 'late', 'excused', 'absent'];
@@ -406,6 +407,14 @@ async function api(req, env, url) {
     } catch(e){return fail('Không thể đối chiếu. Kiểm tra hai phiếu, lý do và tải lại danh sách.',409)}
   }
   // ----- Giáo viên -----
+  if (path === '/api/teacher/attention' && method === 'GET') {
+    const vn = n => new Date(now() + 7 * 36e5 - n * 864e5).toISOString().slice(0, 10);
+    const [rows, hide] = await env.DB.batch([
+      env.DB.prepare('SELECT student, account_id, grade, date, status, att, hw, hw_status FROM records WHERE date > ? AND date <= ? ORDER BY date').bind(vn(60), vn(-1)),
+      env.DB.prepare('SELECT name FROM students_extra WHERE hidden = 1')
+    ]);
+    return json({ ok: true, list: canChuY(rows.results, { today: vn(0), hidden: hide.results.map(x => x.name) }).slice(0, 60) });
+  }
   if (path === '/api/teacher/month' && method === 'GET') {
     const month = url.searchParams.get('month');
     if (!isMonth(month)) return fail('Tháng không hợp lệ');
