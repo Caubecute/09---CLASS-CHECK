@@ -3,7 +3,7 @@ const vang = r => r.status === 'absent' || r.status === 'excused';
 const tb = list => list.reduce((a, b) => a + b, 0) / list.length;
 const key = s => String(s || '').normalize('NFC').replace(/\s+/g, ' ').trim().toLowerCase();
 const so = v => typeof v === 'number' && Number.isFinite(v);
-const lam = x => Math.round(x * 10) / 10;
+const lam = x => String(Math.round(x * 10) / 10).replace('.', ',');   // 8,4
 
 // rows: phiếu [{student, account_id, grade, date, status, att, hw, hw_status}]; today: yyyy-mm-dd; hidden: tên đã ẩn.
 export function canChuY(rows, { today, hidden = [], lauNgay = 14 }) {

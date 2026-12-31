@@ -138,6 +138,9 @@ test('không làm bài 2 buổi liền, điểm bài tập tụt, thái độ th
   assert.deepEqual(chuY([4, 5, 5].map((att, i) => buoi('An', d(9 - i * 3), { att }))), [['An', 'thai-do']]);
   assert.deepEqual(chuY([0, 1, 2].map(i => buoi('An', d(9 - i * 3), { status: 'late' }))), [['An', 'di-tre']]);
 });
+test('số lẻ viết kiểu Việt Nam', () => {
+  assert.equal(canChuY([9, 9, 8, 6, 6, 5].map((hw, i) => buoi('An', d(20 - i * 3), { hw })), { today: d(0) })[0].reasons[0].text, 'Điểm bài tập giảm từ 8,7 còn 5,7');
+});
 test('lâu không có phiếu nào trong khi lớp vẫn học thì báo; em nặng xếp trước', () => {
   const rows = [buoi('An', d(30)), buoi('An', d(27)), ...[20, 13, 6, 2].map(n => buoi('Bình', d(n))), buoi('Chi', d(6), { status: 'absent' }), buoi('Chi', d(4), { status: 'absent' }), buoi('Chi', d(2), { status: 'absent' })];
   assert.deepEqual(chuY(rows), [['Chi', 'vang'], ['An', 'lau-khong-gap']]);
