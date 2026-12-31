@@ -50,11 +50,14 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - name: Kiểm tra trình duyệt ở chiều rộng 390 và 1440 px
+      - name: Cài trình duyệt và thư viện hệ thống
+        timeout-minutes: 10
+        run: |
+          python3 -m pip install playwright==1.62.0
+          python3 -m playwright install --with-deps "${{ matrix.engine }}"
+      - name: Kiểm tra giao diện trên điện thoại và máy tính
         env:
           BROWSER: ${{ matrix.engine }}
         run: |
-          python3 -m pip install playwright==1.62.0
-          python3 -m playwright install --with-deps "$BROWSER"
           WIDTH=390 python3 check-ui.py
           WIDTH=1440 python3 check-ui.py
