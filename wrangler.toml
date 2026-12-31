@@ -12,9 +12,9 @@ database_name = "diemdanh"
 database_id = "eec85393-3bac-41e8-8c33-2074f82986c5"
 
 [vars]
-# Web Trả Bài: lấy danh sách học sinh. Cần PIN giáo viên của Web Trả Bài (nhập trong tab Cài đặt, hoặc secret TRABAI_PIN)
+# Web Trả Bài: lấy danh sách học sinh, bài học và điểm. Cần PIN giáo viên của Web Trả Bài (nhập trong tab Cài đặt, hoặc secret TRABAI_PIN)
 TRABAI_URL = "https://script.google.com/macros/s/AKfycbwz5Dy_QesIAxt1SddihNqaj28Xzbn2GmeA2makQQ7HviHn2nlQgbtdifBtoP1_6hkEGQ/exec"
-# Apps Script Điểm Danh cũ: lấy bài học + điểm trả bài + nhập dữ liệu cũ (?api=attendance)
+# Apps Script Điểm Danh cũ: chỉ để nhập dữ liệu cũ một lần. Nhập xong thì tắt link đó và bỏ dòng này
 EDUCHECK_URL = "https://script.google.com/macros/s/AKfycbyiaNDAIsF5QSXmBuHRTvmhQ_9yKHmhkJARN-eOwkVy-X1kDDiB3lgELplCc956vtpsTg/exec"
 # Mật khẩu giáo viên: KHÔNG ghi ở đây. Đặt bằng lệnh:  npx wrangler secret put TEACHER_PASS
 # (Bắt buộc. Chưa đặt thì không ai vào được phần giáo viên.)

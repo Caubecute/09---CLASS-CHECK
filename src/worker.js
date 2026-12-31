@@ -4,8 +4,10 @@
  * Quy trình: Trợ giảng điểm danh + đánh giá theo ngày (nháp) -> cuối ngày "Gửi giáo viên"
  *            -> Giáo viên duyệt / xác nhận -> tổng hợp theo học sinh, theo tháng, gửi phụ huynh.
  * Học sinh: lấy từ Web Trả Bài (POST get3DClassroomSync kèm PIN giáo viên của Web Trả Bài) + học sinh giáo viên thêm tay.
- * Bài học & điểm trả bài: lấy qua Apps Script điểm danh cũ (EDUCHECK_URL?api=attendance).
+ * Bài học & điểm trả bài: Web Trả Bài (POST getDiemDanh kèm PIN đó).
  */
+import { BANG_SAI_MA, BAO_KHOA, biKhoa } from './khoa-sai-ma.js';
+
 const STATUSES = ['present', 'late', 'excused', 'absent'];
 const HW_STATUSES = ['', 'done', 'inclass', 'partial', 'none'];
 const CACHE_MS = 10 * 60 * 1000;
@@ -27,6 +29,7 @@ let schemaReady = null;
 function ensureSchema(env) {
   if (!schemaReady) schemaReady = (async () => {
     await env.DB.batch([
+      env.DB.prepare(BANG_SAI_MA),
       env.DB.prepare(`CREATE TABLE IF NOT EXISTS records (id TEXT PRIMARY KEY, date TEXT NOT NULL, student TEXT NOT NULL, grade TEXT DEFAULT '', ta TEXT DEFAULT '', slot TEXT DEFAULT '',
         status TEXT DEFAULT 'present', att INTEGER, hw INTEGER, lesson TEXT DEFAULT '', note TEXT DEFAULT '', todo TEXT DEFAULT '', teacher_note TEXT DEFAULT '', state TEXT DEFAULT 'draft', updated_at INTEGER)`),
       env.DB.prepare('CREATE TABLE IF NOT EXISTS duplicate_archive (event TEXT PRIMARY KEY, date TEXT, kept TEXT, original TEXT NOT NULL, reason TEXT, archived_at INTEGER, valid INTEGER NOT NULL CHECK(valid=1))'),
@@ -175,29 +178,24 @@ async function getStudents(env, refresh, pin=env.TRABAI_PIN) {
   return { students: out, hidden, updatedAt, warning };
 }
 
-// ---------- Bài học & điểm trả bài (qua Apps Script điểm danh) ----------
-async function getTraBai(env, refresh) {
+// ---------- Bài học & điểm trả bài ----------
+async function getTraBai(env, refresh, pin) {
   const cached = await metaGet(env, 'trabai');
   if (cached && !refresh && now() - cached.updated_at < CACHE_MS) return { ...JSON.parse(cached.v), updatedAt: cached.updated_at };
   try {
-    if (!env.EDUCHECK_URL) throw new Error('chưa đặt EDUCHECK_URL');
-    const data = await fetchJson(withApi(env.EDUCHECK_URL, 'attendance'), 28000);
-    const b = data.trabaiBundle || {};
-    const lessons = (b.allLessons || []).slice(-400).map(l => ({ grade: str(l.grade, 60), label: str(l.label, 160), date: str(l.date, 10), kind: l.kind === 'exam' ? 'exam' : 'vocab', n: Number(l.wordCount) || 0 }));
+    if (!env.TRABAI_URL) throw new Error('chưa đặt TRABAI_URL');
+    if (!pin) throw new Error('giáo viên chưa nhập PIN Web Trả Bài trong tab Cài đặt');
+    const data = await fetchJson(env.TRABAI_URL, 28000, { action: 'getDiemDanh', pin });
+    if (data.ok === false || !Array.isArray(data.results)) throw new Error(data.error || 'bị từ chối');
+    const lessons = (data.lessons || []).slice(-400).map(l => ({ grade: str(l.grade, 60), label: str(l.label, 160), date: str(l.date, 10), kind: l.kind === 'exam' ? 'exam' : 'vocab', n: Number(l.n) || 0 }));
     const progress = {};
-    for (const p of Object.values(b.studentProgressMap || {})) {
-      if (!p || !p.name) continue;
-      progress[key(p.name)] = (p.submissions || []).slice(-25).map(s => ({
-        date: str(s.date, 20), lesson: str(s.lesson, 160), part: str(s.part, 40), score: Number(s.score) || 0, total: Number(s.total) || 0,
-        s10: Number(s.score10) || 0, wrong: str(s.wrongWords, 300)
-      }));
+    for (const r of data.results) {
+      const k = key(r.name), score = Number(r.score) || 0, total = Number(r.total) || 0;
+      if (!k) continue;
+      (progress[k] = progress[k] || []).push({ date: str(r.date, 20), lesson: str(r.lesson, 160), part: str(r.part, 40), score, total, s10: total > 0 ? Math.round(score / total * 10) : 0, wrong: str(r.wrong, 300) });
     }
-    const reminders = {};
-    for (const s of (data.publicConfig && data.publicConfig.students) || []) {
-      const r = str(s.teacherReminder, 400);
-      if (s.name && r && !/^Đồng bộ từ Web Trả Bài/.test(r) && !/^Từ làm sai gần nhất/.test(r)) reminders[key(s.name)] = r;
-    }
-    const out = { lessons, progress, reminders };
+    for (const k of Object.keys(progress)) progress[k] = progress[k].slice(-25);
+    const out = { lessons, progress, reminders: {} };
     await metaSet(env, 'trabai', JSON.stringify(out));
     return { ...out, updatedAt: now() };
   } catch (e) {
@@ -358,6 +356,11 @@ async function api(req, env, url) {
   const codes = await secrets(env);
   const teacher = !!codes.teacher && safeEqual(req.headers.get('x-teacher-pass'), codes.teacher);
 
+  // Mọi mã gõ sai (mật khẩu giáo viên, mã trợ giảng) đều tính chung cho mạng đó.
+  const typed = [[req.headers.get('x-teacher-pass'), codes.teacher], [req.headers.get('x-ta-pin'), codes.ta], [path === '/api/teacher/login' ? body.pass : '', codes.teacher]];
+  const wrong = typed.filter(([v, real]) => v && real && !safeEqual(v, real)).map(([v]) => v).join('\n');
+  if ((codes.teacher || codes.ta) && await biKhoa(env.DB, req, codes.teacher || codes.ta, wrong)) return fail(BAO_KHOA, 429, { code: 'LOCKED' });
+
   if (path === '/api/teacher/login' && method === 'POST') {
     if (!codes.teacher) return fail('Chưa đặt mật khẩu giáo viên. Vào Cloudflare → Worker diemdanh → Settings → Variables and Secrets, thêm Secret tên TEACHER_PASS (không dùng lại mật khẩu mặc định cũ).', 401);
     return safeEqual(body.pass, codes.teacher) ? json({ ok: true }) : fail('Sai mật khẩu giáo viên', 401);
@@ -371,7 +374,7 @@ async function api(req, env, url) {
     const [st, settings] = await Promise.all([getStudents(env, url.searchParams.get('refresh') === '1', codes.trabai), getSettings(env)]);
     return json({ ok: true, ...st, settings, ...(teacher ? { setup: { taPin: !!codes.ta, trabaiPin: !!codes.trabai } } : {}) });
   }
-  if (path === '/api/trabai' && method === 'GET') return json({ ok: true, ...(await getTraBai(env, url.searchParams.get('refresh') === '1')) });
+  if (path === '/api/trabai' && method === 'GET') return json({ ok: true, ...(await getTraBai(env, url.searchParams.get('refresh') === '1', codes.trabai)) });
 
   // Trợ giảng: các bản ghi của 1 ngày
   if (path === '/api/day' && method === 'GET') {

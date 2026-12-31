@@ -5,21 +5,21 @@ import http from 'node:http';
 import { createTestHarness } from 'wrangler';
 
 const PASS = 'mat-khau-gv', TA = 'ma-tro-giang', TB = 'pin-tra-bai';
-let roster, seen;
+let roster, seen, scores;
 const trabai = http.createServer(async (req, res) => {
   let body = ''; for await (const c of req) body += c;
   const url = new URL(req.url, 'http://x');
   let out = { ok: false, error: 'Hãy dùng POST get3DClassroomSync với xác thực giáo viên.' };
-  if (url.searchParams.get('api') === 'attendance') out = { publicLogs: [], trabaiBundle: {} };
-  if (req.method === 'POST') { const b = JSON.parse(body); seen.push(b); out = b.pin === TB && b.action === 'get3DClassroomSync' ? { ok: true, students: roster } : { ok: false, error: 'Sai mã PIN.' }; }
+  if (url.searchParams.get('api') === 'attendance') out = { publicLogs: [], trabaiBundle: { studentProgressMap: { x: { name: 'Từ link cũ', submissions: [] } } } };
+  if (req.method === 'POST') { const b = JSON.parse(body); seen.push(b); out = b.pin === TB && b.action === 'get3DClassroomSync' ? { ok: true, students: roster } : b.pin === TB && b.action === 'getDiemDanh' ? { ok: true, ...scores } : { ok: false, error: 'Sai mã PIN.' }; }
   res.end(JSON.stringify(out));
 });
 const start = async secrets => {
   const url = 'http://127.0.0.1:' + trabai.address().port + '/exec';
   const s = createTestHarness({ workers: [{ configPath: new URL('../wrangler.toml', import.meta.url), secrets, vars: { TRABAI_URL: url, EDUCHECK_URL: url } }] });
   await s.listen();
-  s.api = async (path, { method = 'GET', body, pass, ta } = {}) => {
-    const headers = { 'content-type': 'application/json' }; if (pass) headers['x-teacher-pass'] = pass; if (ta) headers['x-ta-pin'] = ta;
+  s.api = async (path, { method = 'GET', body, pass, ta, ip = '1.1.1.1' } = {}) => {
+    const headers = { 'content-type': 'application/json', 'cf-connecting-ip': ip }; if (pass) headers['x-teacher-pass'] = pass; if (ta) headers['x-ta-pin'] = ta;
     const r = await s.fetch(path, { method, headers, body: body && JSON.stringify(body) }); return { status: r.status, ...(await r.json()) };
   };
   return s;
@@ -27,7 +27,7 @@ const start = async secrets => {
 let s;
 before(async () => { await new Promise(r => trabai.listen(0, '127.0.0.1', r)); s = await start({ TEACHER_PASS: PASS }); });
 after(async () => { await s.close(); trabai.close(); });
-beforeEach(() => { roster = [{ name: 'An', grade: 'Lớp 8' }]; seen = []; });
+beforeEach(() => { roster = [{ name: 'An', grade: 'Lớp 8' }]; seen = []; scores = { lessons: [], results: [] }; });
 const records = [{ id: 'r1', date: '2026-12-30', student: 'An' }];
 const settings = (srv, body) => srv.api('/api/teacher/settings', { method: 'POST', pass: PASS, body });
 
@@ -81,4 +81,37 @@ test('mật khẩu cũ đã lộ không dùng được và không đặt lại �
       assert.equal((await bare.api('/api/teacher/month?month=2026-12', { pass: '130213' })).status, 401);
     } finally { await bare.close(); }
   }
+});
+
+test('bài học và điểm lấy từ Web Trả Bài bằng PIN, không dùng link điểm danh cũ', async () => {
+  scores = { lessons: [{ grade: 'Lớp 8', label: 'Unit 1', date: '2026-12-30', kind: 'vocab', n: 20 }, { grade: 'Lớp 8', label: 'Đề 1', date: '2026-12-29', kind: 'exam', n: 40 }],
+    results: [...Array.from({ length: 30 }, (_, i) => ({ name: 'An', date: '30/12/2026', lesson: 'Bài ' + i, part: 'Trắc nghiệm', score: 7, total: 8, wrong: 'read' })), { name: ' BÌNH ', date: '30/12/2026', lesson: 'Unit 1', part: '', score: 0, total: 0, wrong: '' }] };
+  const r = await s.api('/api/trabai?refresh=1', { ta: TA });
+  assert.equal(r.warning, undefined); assert.deepEqual(r.lessons, scores.lessons);
+  assert.equal(r.progress.an.length, 25);
+  assert.deepEqual(r.progress.an.at(-1), { date: '30/12/2026', lesson: 'Bài 29', part: 'Trắc nghiệm', score: 7, total: 8, s10: 9, wrong: 'read' });
+  assert.equal(r.progress['bình'][0].s10, 0); assert(!JSON.stringify(r).includes('Từ link cũ')); assert(!JSON.stringify(r).includes(TB));
+  assert.equal(seen.at(-1).action, 'getDiemDanh');
+});
+
+test('Web Trả Bài từ chối thì giữ điểm đã lưu và báo lý do', async () => {
+  await settings(s, { trabaiPin: 'sai-pin' });
+  const r = await s.api('/api/trabai?refresh=1', { ta: TA });
+  assert.match(r.warning, /Sai mã PIN/); assert.equal(r.progress.an.length, 25);
+  await settings(s, { trabaiPin: TB });
+});
+
+test('gõ sai 8 mã khác nhau thì mạng đó bị khóa, dò qua đường nào cũng tính', async () => {
+  const ip = '5.5.5.5', login = p => s.api('/api/teacher/login', { method: 'POST', body: { pass: p }, ip });
+  for (let i = 0; i < 3; i++) assert.equal((await login('gv-' + i)).status, 401);
+  for (let i = 0; i < 3; i++) assert.equal((await s.api('/api/students', { ta: 'tg-' + i, ip })).code, 'TA_PIN_WRONG');
+  for (let i = 0; i < 2; i++) assert.equal((await s.api('/api/teacher/month?month=2026-12', { pass: 'dau-' + i, ip })).status, 401);
+  for (const r of [await login('gv-khac'), await login(PASS), await s.api('/api/students', { ta: TA, ip }), await s.api('/api/teacher/month?month=2026-12', { pass: PASS, ip })]) {
+    assert.equal(r.status, 429); assert.equal(r.code, 'LOCKED'); assert.match(r.message, /quá nhiều lần/); assert.equal(r.students, undefined);
+  }
+  assert.equal((await s.api('/api/students', { ta: TA, ip: '6.6.6.6' })).ok, true);
+});
+
+test('máy trợ giảng còn nhớ mật khẩu giáo viên cũ vẫn làm việc bình thường', async () => {
+  for (let i = 0; i < 20; i++) assert.equal((await s.api('/api/day?date=2026-12-30', { ta: TA, pass: 'mat-khau-cu', ip: '7.7.7.7' })).ok, true);
 });
