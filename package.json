@@ -3,6 +3,7 @@
   "private": true,
   "scripts": {
     "dev": "wrangler dev",
+    "test": "node --test",
     "deploy": "wrangler deploy",
     "db:init": "wrangler d1 execute diemdanh --remote --file=schema.sql"
   },
